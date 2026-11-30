@@ -1,11 +1,13 @@
 //! Ubuntu 用 Docker Engine API クライアント。
 //!
 //! Docker Engine API は HTTP/1.1 REST API であるため、`shiguredo_http11` でリクエストを送信する。
-//! Unix ドメインソケット `/var/run/docker.sock` を介して通信する。
+//! Docker / Podman の Unix ドメインソケットを介して通信する。
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 
 use shiguredo_http11::{Request, Response};
 
@@ -16,7 +18,12 @@ use crate::core::error::{ClientError, Result};
 use crate::core::healthcheck::Healthcheck;
 use crate::core::ports::{ContainerPort, Ports};
 
+/// Docker daemon の既定 Unix ソケット。
 const DEFAULT_DOCKER_SOCKET: &str = "/var/run/docker.sock";
+/// rootful Podman の Docker 互換 API ソケット。
+const ROOTFUL_PODMAN_SOCKET: &str = "/run/podman/podman.sock";
+/// 接続先ソケットを明示する環境変数。Docker CLI と同じ名前を使う。
+const DOCKER_HOST_ENV: &str = "DOCKER_HOST";
 /// exec の exit code 取得リトライにおける、失敗ごとのバックオフ間隔列。
 ///
 /// 初回試行は即時で、失敗するたびにこの列の値を sleep して再試行する。
@@ -95,6 +102,77 @@ fn http11_err(e: impl std::fmt::Display) -> crate::core::error::Error {
     ClientError::Other(e.to_string()).into()
 }
 
+/// `DOCKER_HOST` の値から Unix ソケットのパスを取り出す。
+///
+/// Docker CLI と同じく `unix://` スキームを受け付ける。スキームを省略した
+/// 絶対パスも受け付ける。TCP など Unix ドメインソケット以外の接続方式は
+/// このクライアントが実装していないため、黙って無視せず明示エラーにする。
+fn parse_docker_host(value: &OsStr) -> Result<String> {
+    let text = value
+        .to_str()
+        .ok_or_else(|| ClientError::Configuration("DOCKER_HOST is not valid UTF-8".to_string()))?;
+    let path = if let Some(path) = text.strip_prefix("unix://") {
+        path
+    } else if text.starts_with('/') {
+        text
+    } else {
+        return Err(ClientError::Configuration(format!(
+            "unsupported DOCKER_HOST {text:?}: only unix:// sockets are supported"
+        ))
+        .into());
+    };
+    if !path.starts_with('/') {
+        return Err(ClientError::Configuration(format!(
+            "unsupported DOCKER_HOST {text:?}: unix socket path must be absolute"
+        ))
+        .into());
+    }
+    Ok(path.to_string())
+}
+
+/// 接続先ソケットのパスを解決する。
+///
+/// 優先順位は次のとおり:
+///
+/// 1. `DOCKER_HOST`
+/// 2. `/var/run/docker.sock` (rootful Docker)
+/// 3. `$XDG_RUNTIME_DIR/docker.sock` (rootless Docker)
+/// 4. `$XDG_RUNTIME_DIR/podman/podman.sock` (rootless Podman)
+/// 5. `/run/podman/podman.sock` (rootful Podman)
+///
+/// どれも存在しない場合は `/var/run/docker.sock` を返す。接続は行わないため、
+/// ランタイム不在時もクライアント生成自体は成功し、最初の API 呼び出しで
+/// I/O エラーになる。rootless の候補を rootful の候補より先に置くのは、
+/// 一般ユーザーが rootful ソケット (root 所有) を選んで権限エラーになるのを
+/// 避けるため。
+fn resolve_socket_path(
+    docker_host: Option<&OsStr>,
+    xdg_runtime_dir: Option<&OsStr>,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<String> {
+    if let Some(value) = docker_host {
+        // 空文字は未設定と同じに扱う (Docker CLI の既定解決に合わせる)。
+        if !value.is_empty() {
+            return parse_docker_host(value);
+        }
+    }
+
+    let mut candidates = vec![PathBuf::from(DEFAULT_DOCKER_SOCKET)];
+    if let Some(dir) = xdg_runtime_dir {
+        let dir = Path::new(dir);
+        candidates.push(dir.join("docker.sock"));
+        candidates.push(dir.join("podman/podman.sock"));
+    }
+    candidates.push(PathBuf::from(ROOTFUL_PODMAN_SOCKET));
+
+    let selected = candidates
+        .iter()
+        .find(|path| exists(path))
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_DOCKER_SOCKET));
+    Ok(selected.to_string_lossy().into_owned())
+}
+
 /// Docker Engine API クライアント。
 #[derive(Debug, Clone)]
 pub(crate) struct DockerClient {
@@ -102,11 +180,21 @@ pub(crate) struct DockerClient {
 }
 
 impl DockerClient {
-    /// Unix ドメインソケット経由で Docker API に接続するクライアントを返す。
+    /// Unix ドメインソケット経由で Docker / Podman の API に接続するクライアントを返す。
+    ///
+    /// `DOCKER_HOST` が設定されている場合はそのソケットを使う。未設定の場合は
+    /// Docker の既定ソケット、rootless Docker、rootless Podman、rootful Podman の順に
+    /// 存在するソケットを探す。`DOCKER_HOST` が Unix ソケット以外の形式の場合は
+    /// `ClientError::Configuration` を返す。ソケットの存在確認だけを行い、接続は
+    /// 最初の API 呼び出しまで行わない。
     pub(crate) fn detect() -> Result<Self> {
-        Ok(Self {
-            socket_path: DEFAULT_DOCKER_SOCKET.to_string(),
-        })
+        let docker_host = std::env::var_os(DOCKER_HOST_ENV);
+        let xdg_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
+        let socket_path =
+            resolve_socket_path(docker_host.as_deref(), xdg_runtime_dir.as_deref(), |path| {
+                path.exists()
+            })?;
+        Ok(Self { socket_path })
     }
 
     /// イメージをプルする。
@@ -305,7 +393,17 @@ impl DockerClient {
     /// コンテナを削除する。
     ///
     /// コンテナが存在しない (404) ときは冪等に成功とする。
+    ///
+    /// `force` が true のときは削除前に `t=0` で停止する。Podman の Docker 互換 API は
+    /// `DELETE ?force=true` でコンテナの StopTimeout (既定 10 秒) を待ってから
+    /// SIGKILL するため、そのままでは強制削除に 10 秒かかる。先に `t=0` で停止して
+    /// おくことで、Docker / Podman のどちらでも即座に削除できる。
     pub(crate) async fn remove(&self, id: &str, force: bool) -> Result<()> {
+        if force && let Err(e) = self.stop(id, Some(0)).await {
+            // paused コンテナは stop が 409/500 を返すが、force 削除は成功する。
+            // 停止は削除を速くするための前処理なので、失敗しても削除を続行する。
+            tracing::debug!("failed to stop container before removal: {e}");
+        }
         let path = format!("/containers/{}?force={force}", percent_encode(id));
         let response = self.request("DELETE", &path, None).await?;
         if response.status_code() == 404 {
@@ -324,7 +422,14 @@ impl DockerClient {
     /// `remove` の同期版。Drop などランタイム外から呼ぶ。
     ///
     /// コンテナが存在しない (404) ときは冪等に成功とする。
+    ///
+    /// `force` が true のときは削除前に `t=0` で停止する (理由は `remove` の doc を参照)。
     pub(crate) fn remove_blocking(&self, id: &str, force: bool) -> Result<()> {
+        if force && let Err(e) = self.stop_blocking(id, 0) {
+            // paused コンテナは stop が 409/500 を返すが、force 削除は成功する。
+            // 停止は削除を速くするための前処理なので、失敗しても削除を続行する。
+            tracing::debug!("failed to stop container before removal: {e}");
+        }
         let path = format!("/containers/{}?force={force}", percent_encode(id));
         let request_bytes = encode_docker_api_request("DELETE", &path, None)?;
         let mut stream = UnixStream::connect(&self.socket_path)?;
@@ -340,6 +445,34 @@ impl DockerClient {
         if response.status_code() >= 400 {
             return Err(ClientError::Other(format!(
                 "failed to remove container: {}",
+                response.status_code()
+            ))
+            .into());
+        }
+        Ok(())
+    }
+
+    /// コンテナを同期で停止する (`POST /containers/{id}/stop?t=N`)。
+    ///
+    /// 既に停止済み (304) と存在しない場合 (404) は冪等に成功とする。
+    /// Drop 経路の削除前処理から呼ぶため、読み書きにタイムアウトを設定する。
+    fn stop_blocking(&self, id: &str, timeout_seconds: i32) -> Result<()> {
+        let path = format!(
+            "/containers/{}/stop?t={timeout_seconds}",
+            percent_encode(id)
+        );
+        let request_bytes = encode_docker_api_request("POST", &path, None)?;
+        let mut stream = UnixStream::connect(&self.socket_path)?;
+        stream.set_read_timeout(Some(DOCKER_STREAM_TIMEOUT))?;
+        stream.set_write_timeout(Some(DOCKER_STREAM_TIMEOUT))?;
+        stream.write_all(&request_bytes)?;
+        let response = read_http11_response(&mut stream, "POST", BodyLimit::Unlimited)?;
+        if response.status_code() == 304 || response.status_code() == 404 {
+            return Ok(());
+        }
+        if response.status_code() >= 400 {
+            return Err(ClientError::Other(format!(
+                "failed to stop container: {}",
                 response.status_code()
             ))
             .into());
@@ -824,11 +957,16 @@ impl DockerClient {
 
     /// コンテナへ tar を投入する (`PUT /containers/{id}/archive`)。
     ///
-    /// `dir` は投入先ディレクトリ。`copyUIDGID=true` で tar ヘッダの uid / gid を反映する。
+    /// `dir` は投入先ディレクトリ。tar ヘッダの uid / gid はそのまま反映される。
     /// 404 は `ContainerNotFound` に寄せる。
+    ///
+    /// `copyUIDGID` は指定しない。Docker の `copyUIDGID=true` は tar の uid / gid を
+    /// 反映するのではなく、コンテナの実行ユーザーへ chown する (Podman も同様)。
+    /// tar ヘッダの uid / gid をそのまま反映するには、両ランタイムとも既定
+    /// (`copyUIDGID=false`) を使う必要がある。
     pub(crate) async fn copy_to(&self, id: &str, dir: &str, tar: Vec<u8>) -> Result<()> {
         let api_path = format!(
-            "/containers/{}/archive?path={}&copyUIDGID=true",
+            "/containers/{}/archive?path={}",
             percent_encode(id),
             percent_encode(dir)
         );
@@ -852,10 +990,12 @@ impl DockerClient {
 /// Docker Engine API の `GET /containers/{id}/archive` の 404 応答を分類する。
 ///
 /// Docker Engine は「コンテナ不存在」と「コンテナ内パス不存在」の両方で 404 を返す。
-/// moby の実装ではボディの JSON `message` にそれぞれ
+/// Docker はボディの JSON `message` にそれぞれ
 /// `No such container: <id>` / `Could not find the file <path> in container <id>` を含む。
+/// Podman はパス不存在のとき `cause` または `message` に `no such file or directory` を含む。
 ///
-/// - `message` が `Could not find the file ` で始まる → `ContainerPathNotFound` (パス不存在)
+/// - Docker: `message` が `Could not find the file ` で始まる → `ContainerPathNotFound`
+/// - Podman: `cause` または `message` が `no such file or directory` → `ContainerPathNotFound`
 /// - それ以外 (コンテナ不存在・未知文言・空ボディ・非 JSON) → `ContainerNotFound`
 ///
 /// マッチは `starts_with` で行う (パス名に `No such container:` 等を含む場合の誤分類を防ぐ)。
@@ -863,28 +1003,38 @@ impl DockerClient {
 /// `path` をそのまま保持する。区別できない場合は既存挙動 (`ContainerNotFound`) を維持する
 /// (パス不存在の誤診断を増やさない安全側の設計)。
 fn classify_archive_404(id: &str, path: &str, body: &[u8]) -> ClientError {
-    let message = parse_daemon_error_message(body);
-    match message {
-        Some(msg) if msg.starts_with("Could not find the file ") => {
-            ClientError::ContainerPathNotFound(path.to_string())
-        }
-        _ => ClientError::ContainerNotFound(id.to_string()),
+    let cause = parse_daemon_error_field(body, "cause");
+    let message = parse_daemon_error_field(body, "message");
+    let path_missing = cause.as_deref() == Some("no such file or directory")
+        || message.as_deref() == Some("no such file or directory")
+        || message
+            .as_deref()
+            .is_some_and(|msg| msg.starts_with("Could not find the file "));
+    if path_missing {
+        ClientError::ContainerPathNotFound(path.to_string())
+    } else {
+        ClientError::ContainerNotFound(id.to_string())
     }
 }
 
-/// daemon エラーボディ (`{"message": "..."}`) から `message` フィールドの値を取り出す。
+/// daemon エラーボディ (`{"message": "..."}` 等) から指定フィールドの文字列を取り出す。
 ///
-/// 非 JSON・`message` 欠落・`message` が文字列でない場合は `None` を返す。
-/// 空文字列の `message` は `Some("")` を返す (空判定は呼び出し側が行う)。
-fn parse_daemon_error_message(body: &[u8]) -> Option<String> {
+/// 非 JSON・フィールド欠落・値が文字列でない場合は `None` を返す。
+/// 空文字列は `Some("")` を返す (空判定は呼び出し側が行う)。
+fn parse_daemon_error_field(body: &[u8], field: &str) -> Option<String> {
     let text = std::str::from_utf8(body).ok()?;
     let parsed = nojson::RawJson::parse(text).ok()?;
     parsed
         .value()
-        .to_member("message")
+        .to_member(field)
         .ok()
         .and_then(|m| m.required().ok())
         .and_then(|v| TryInto::<String>::try_into(v).ok())
+}
+
+/// daemon エラーボディ (`{"message": "..."}`) から `message` フィールドの値を取り出す。
+fn parse_daemon_error_message(body: &[u8]) -> Option<String> {
+    parse_daemon_error_field(body, "message")
 }
 
 /// イメージ pull の 4xx / 5xx エラーの文言を組み立てる (純粋関数)。
@@ -2152,6 +2302,29 @@ mod tests {
     }
 
     #[test]
+    fn classify_archive_404_podman_path_not_found_message() {
+        // Podman は既存コンテナのパス不存在を cause / message が
+        // "no such file or directory" の 404 で返すこと。
+        let body = br#"{"cause":"no such file or directory","message":"no such file or directory","response":404}"#;
+        let err = classify_archive_404("abc123", "/no/such", body);
+        assert!(
+            matches!(err, ClientError::ContainerPathNotFound(ref p) if p == "/no/such"),
+            "Podman のパス不存在が ContainerPathNotFound になること: {err:?}"
+        );
+    }
+
+    #[test]
+    fn classify_archive_404_podman_container_not_found_message() {
+        // Podman のコンテナ不存在メッセージは ContainerNotFound のままであること。
+        let body = br#"{"cause":"no such container","message":"no container with name or ID \"abc123\" found: no such container","response":404}"#;
+        let err = classify_archive_404("abc123", "/etc/hostname", body);
+        assert!(
+            matches!(err, ClientError::ContainerNotFound(ref id) if id == "abc123"),
+            "Podman のコンテナ不存在が ContainerNotFound になること: {err:?}"
+        );
+    }
+
+    #[test]
     fn classify_archive_404_falls_back_on_unknown_message() {
         // 未知文言・空ボディ・非 JSON・message 欠落は ContainerNotFound にフォールバック
         // すること (パス不存在の誤診断を増やさない安全側の設計)。
@@ -2416,5 +2589,131 @@ mod tests {
             !json.contains("Aliases"),
             "エイリアス未指定時に Aliases キーが出ないこと: {json}"
         );
+    }
+
+    #[test]
+    fn parse_docker_host_accepts_unix_scheme() {
+        // `unix://` + 絶対パス形式を、そのままソケットパスとして扱えること。
+        let path = parse_docker_host(OsStr::new("unix:///run/podman/podman.sock"))
+            .expect("unix:// 形式の DOCKER_HOST を解釈できること");
+        assert_eq!(
+            path, "/run/podman/podman.sock",
+            "unix:// の後ろの絶対パスがそのまま残ること"
+        );
+    }
+
+    #[test]
+    fn parse_docker_host_accepts_absolute_path() {
+        // スキームを省略した絶対パスも受け付けること。
+        let path = parse_docker_host(OsStr::new("/run/podman/podman.sock"))
+            .expect("絶対パス形式の DOCKER_HOST を解釈できること");
+        assert_eq!(path, "/run/podman/podman.sock");
+    }
+
+    #[test]
+    fn parse_docker_host_rejects_non_unix_scheme() {
+        // Unix ドメインソケット以外の接続方式は、黙って別のソケットに
+        // フォールバックせず明示エラーになること。
+        for value in [
+            "tcp://127.0.0.1:2375",
+            "ssh://user@example.com",
+            "npipe:////./pipe/docker_engine",
+        ] {
+            let err = parse_docker_host(OsStr::new(value))
+                .expect_err("Unix ソケット以外の DOCKER_HOST はエラーになること");
+            match err {
+                crate::core::error::Error::Client(ClientError::Configuration(message)) => {
+                    assert!(
+                        message.contains("only unix:// sockets are supported"),
+                        "未対応スキームが分かるメッセージであること: {message}"
+                    );
+                }
+                other => panic!("Configuration エラー以外: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_docker_host_rejects_relative_unix_path() {
+        // `unix://` の後ろが絶対パスでない場合は、接続先が曖昧になるため
+        // 明示エラーになること。
+        let err = parse_docker_host(OsStr::new("unix://var/run/docker.sock"))
+            .expect_err("相対パスの unix:// DOCKER_HOST はエラーになること");
+        match err {
+            crate::core::error::Error::Client(ClientError::Configuration(message)) => {
+                assert!(
+                    message.contains("must be absolute"),
+                    "絶対パスが必要であることが分かるメッセージであること: {message}"
+                );
+            }
+            other => panic!("Configuration エラー以外: {other}"),
+        }
+    }
+
+    #[test]
+    fn resolve_socket_path_prefers_docker_host() {
+        // DOCKER_HOST が指定されていれば、ソケットの存在確認より優先すること。
+        let path =
+            resolve_socket_path(Some(OsStr::new("unix:///tmp/podman.sock")), None, |_| false)
+                .expect("DOCKER_HOST の解決に成功すること");
+        assert_eq!(path, "/tmp/podman.sock");
+    }
+
+    #[test]
+    fn resolve_socket_path_treats_empty_docker_host_as_unset() {
+        // DOCKER_HOST が空文字なら未設定として扱い、既定の検出順に戻ること。
+        let path = resolve_socket_path(Some(OsStr::new("")), None, |_| true)
+            .expect("空の DOCKER_HOST を未設定として解決できること");
+        assert_eq!(path, DEFAULT_DOCKER_SOCKET);
+    }
+
+    #[test]
+    fn resolve_socket_path_prefers_docker_over_podman() {
+        // Docker と Podman のソケットが両方存在する場合は Docker を優先すること。
+        let path =
+            resolve_socket_path(None, None, |_| true).expect("ソケットパスの解決に成功すること");
+        assert_eq!(path, DEFAULT_DOCKER_SOCKET);
+    }
+
+    #[test]
+    fn resolve_socket_path_prefers_rootless_docker_over_podman() {
+        // rootless Docker のソケットは rootless Podman より優先すること。
+        let xdg_runtime_dir = OsStr::new("/run/user/1000");
+        let path = resolve_socket_path(None, Some(xdg_runtime_dir), |path| {
+            path == Path::new("/run/user/1000/docker.sock")
+                || path == Path::new("/run/user/1000/podman/podman.sock")
+        })
+        .expect("rootless Docker のソケットを解決できること");
+        assert_eq!(path, "/run/user/1000/docker.sock");
+    }
+
+    #[test]
+    fn resolve_socket_path_selects_rootless_podman() {
+        // Docker ソケットが無く rootless Podman のソケットだけがある場合に、
+        // rootless Podman を選ぶこと。
+        let xdg_runtime_dir = OsStr::new("/run/user/1000");
+        let path = resolve_socket_path(None, Some(xdg_runtime_dir), |path| {
+            path == Path::new("/run/user/1000/podman/podman.sock")
+        })
+        .expect("rootless Podman のソケットを解決できること");
+        assert_eq!(path, "/run/user/1000/podman/podman.sock");
+    }
+
+    #[test]
+    fn resolve_socket_path_selects_rootful_podman() {
+        // XDG_RUNTIME_DIR が無く rootful Podman のソケットだけがある場合に、
+        // rootful Podman を選ぶこと。
+        let path = resolve_socket_path(None, None, |path| path == Path::new(ROOTFUL_PODMAN_SOCKET))
+            .expect("rootful Podman のソケットを解決できること");
+        assert_eq!(path, ROOTFUL_PODMAN_SOCKET);
+    }
+
+    #[test]
+    fn resolve_socket_path_falls_back_to_docker_socket() {
+        // どのソケットも存在しない場合でも、クライアント生成は成功して
+        // 既定の Docker ソケットを返すこと (接続時に I/O エラーにする)。
+        let path =
+            resolve_socket_path(None, None, |_| false).expect("ソケット不在時も解決に成功すること");
+        assert_eq!(path, DEFAULT_DOCKER_SOCKET);
     }
 }

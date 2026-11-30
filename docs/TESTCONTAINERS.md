@@ -59,9 +59,9 @@ XPC route 一覧 (`Sources/Services/ContainerAPIService/Client/XPC+.swift`, `XPC
 
 ## Docker Engine API (Linux) の現状
 
-`DockerClient` (`src/core/client/docker_client.rs`) は `/var/run/docker.sock` 向けに pull (プライベートレジストリ認証 `X-Registry-Auth` 対応) / create / start / stop / remove / exec / inspect / logs / archive (copy) を実装済みである。`ContainerAsync` の Linux 分岐はライフサイクル系 (`ports` / `exec` / `stop` / `is_running` / `rm` / Drop / `start` 再起動 / `container_state`)、ログ関連 (`stdout` / `stderr` / `stdout_to_vec` / `stderr_to_vec` / `WaitFor::Log` / `with_log_consumer`)、copy (`copy_file_from` / `with_copy_to`)、ヘルスチェック (`with_health_check` / `WaitFor::Healthcheck`) を配線済みである。
+`DockerClient` (`src/core/client/docker_client.rs`) は Docker Engine API 互換の Unix ドメインソケット向けに pull (プライベートレジストリ認証 `X-Registry-Auth` 対応) / create / start / stop / remove / exec / inspect / logs / archive (copy) を実装済みである。接続先は `DOCKER_HOST` を最優先し、未設定なら `/var/run/docker.sock` → `$XDG_RUNTIME_DIR/docker.sock` → `$XDG_RUNTIME_DIR/podman/podman.sock` → `/run/podman/podman.sock` の順に既存のソケットを探すため、Docker と Podman のどちらでも動作する。`ContainerAsync` の Linux 分岐はライフサイクル系 (`ports` / `exec` / `stop` / `is_running` / `rm` / Drop / `start` 再起動 / `container_state`)、ログ関連 (`stdout` / `stderr` / `stdout_to_vec` / `stderr_to_vec` / `WaitFor::Log` / `with_log_consumer`)、copy (`copy_file_from` / `with_copy_to`)、ヘルスチェック (`with_health_check` / `WaitFor::Healthcheck`) を配線済みである。
 
-ログは `GET /containers/{id}/logs` を `spawn_blocking` 内の `UnixStream` で叩き、multiplex フレームを demux して stdout / stderr 別の共有バッファ (ストリームあたり 8 MiB、上限超過時は先頭から drop) へ書き込む。`stdout` / `stderr` のリーダーはこの共有バッファを独立オフセットで読む。セッション起動 (接続・リクエスト送信・ヘッダ検証) には 30 秒のタイムアウトが設定され、起動成功後 (follow 経路) は解除される (デーモン無応答時の無限ブロック抑止)。
+ログは `GET /containers/{id}/logs` を `spawn_blocking` 内の `UnixStream` で叩き、multiplex フレームを demux して stdout / stderr 別の共有バッファ (ストリームあたり 8 MiB、上限超過時は先頭から drop) へ書き込む。`stdout` / `stderr` のリーダーはこの共有バッファを独立オフセットで読む。セッション起動は接続とリクエスト送信のみを同期的に行う (送信に 30 秒のタイムアウト、デーモン無応答時の無限ブロック抑止)。レスポンスヘッダの検証は起動成功の通知後にバックグラウンドで行う。Podman は無出力の follow ログで最初のログ行までヘッダを送らないため、ヘッダ受信を起動条件にしない。
 
 その結果:
 
@@ -142,7 +142,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `with_host(self, key, value)` | あり | 対応 | 対応 | macOS: exec で `/etc/hosts` へ追記 (`HostGateway` は `ipv4Gateway` から解決) / Docker: HostConfig.ExtraHosts に反映 |
 | `with_hostname(self, hostname)` | あり | 対応 | 対応 | macOS: 明示 hostname → container_name → id の優先で `networks[0].options.hostname` に反映 / Docker: Config.Hostname に反映 |
 | `with_mount(self, mount)` | あり | 対応 | 対応 | Bind/Volume/Tmpfs を XPC の `virtiofs/volume/tmpfs` にマップ / Docker: Bind は HostConfig.Binds、Volume/Tmpfs は HostConfig.Mounts に反映 |
-| `with_copy_to(self, target, source)` | あり | 対応 | 対応 | シグネチャは一致。コピー処理は XPC `containerCopyIn` で実行されるが、`CopyDataSource::Data` は一時ファイル経由。`mode` はフィールド代入で `fileMode` に反映、`uid` / `gid` はコピー後 exec で chown して反映 (uid/gid が非ゼロの場合のみ。ディレクトリ一括投入時は `chown -R`)。投入は start_process 後（起動前契約なし）。起動前にファイルを見せたい場合は `with_mount(Mount::bind_mount(host_path, container_path))` を使うこと (host_path は絶対パスかつ実ファイル / 実ディレクトリ必須。制約の詳細は `with_copy_to` の rustdoc 参照)。親作成は `createParents`。ホストディレクトリの再帰投入可（Apple container 1.1.0 で実測） / Docker: create 後・start 前に自前 ustar で `path=/` へ投入。ターゲットパスに `..` (親ディレクトリ参照)・終端 `.`・空コンポーネント (`//`) を含めると明示エラー。親ディレクトリ自動作成・ディレクトリ一括投入対応。`mode` / `uid` / `gid` は tar ヘッダ + `copyUIDGID=true` で regular file に反映（中間 directory の mode は `0o755`）。コピー後 mtime は epoch。起動前投入は Linux のみの公開契約 |
+| `with_copy_to(self, target, source)` | あり | 対応 | 対応 | シグネチャは一致。コピー処理は XPC `containerCopyIn` で実行されるが、`CopyDataSource::Data` は一時ファイル経由。`mode` はフィールド代入で `fileMode` に反映、`uid` / `gid` はコピー後 exec で chown して反映 (uid/gid が非ゼロの場合のみ。ディレクトリ一括投入時は `chown -R`)。投入は start_process 後（起動前契約なし）。起動前にファイルを見せたい場合は `with_mount(Mount::bind_mount(host_path, container_path))` を使うこと (host_path は絶対パスかつ実ファイル / 実ディレクトリ必須。制約の詳細は `with_copy_to` の rustdoc 参照)。親作成は `createParents`。ホストディレクトリの再帰投入可（Apple container 1.1.0 で実測） / Docker: create 後・start 前に自前 ustar で `path=/` へ投入。ターゲットパスに `..` (親ディレクトリ参照)・終端 `.`・空コンポーネント (`//`) を含めると明示エラー。親ディレクトリ自動作成・ディレクトリ一括投入対応。`mode` / `uid` / `gid` は tar ヘッダで regular file に反映 (Docker / Podman とも `copyUIDGID` は指定しない)（中間 directory の mode は `0o755`）。コピー後 mtime は epoch。起動前投入は Linux のみの公開契約 |
 | `with_mapped_port(self, host_port, container_port)` | あり | 対応 | 対応 | `publishedPorts` に反映。`host_port = 0` (Docker のランダム割当の慣用) は Apple container にランダム割当が無いため、expose 経路と同じく空きホストポートを事前割当する。割当は bind(0) → 即 release のため、起動までの間にポートを奪われると start が失敗し得る (自動再試行なし)。同一コンテナポート (proto 込み) への重複マッピングは pull 前に明示エラー (黙って片方だけが使われることはない) / Docker: 0 をそのまま送り Docker Engine のランダム割当に任せる。同一コンテナポートへの重複マッピングは pull 前に明示エラー |
 | `with_exposed_host_port(self, port)` (feature) | あり | なし | なし | `host-port-exposure` feature、Rust 側で SSH tunnel 実装が必要 |
 | `with_exposed_host_ports(self, ports)` (feature) | あり | なし | なし | 同上 |
@@ -840,7 +840,7 @@ Apple container の XPC には対応 route が無いが、本家 API 互換の�
 - `ContainerRequest` の `masked_paths` / `readonly_paths` accessor — Apple: 対応。Docker: `Some` を返すと start 時に明示エラー
 - `ContainerRequest` の `kernel` accessor — Apple: 対応。Docker: `Some` を返すと start 時に明示エラー
 - `ContainerRequest` の `network_aliases` accessor — Apple / Docker: 設定値を返す
-- `CopyTargetOptions` の `with_uid` / `with_gid` / `uid()` / `gid()` — Apple: macOS でコピー後 chown により反映 (非ゼロの場合のみ)。Docker: tar ヘッダ + `copyUIDGID=true` で反映
+- `CopyTargetOptions` の `with_uid` / `with_gid` / `uid()` / `gid()` — Apple: macOS でコピー後 chown により反映 (非ゼロの場合のみ)。Docker: tar ヘッダで反映 (`copyUIDGID` は指定しない)
 - `HttpWaitStrategy::with_request_timeout` — Apple / Docker: HTTP リクエスト 1 回のタイムアウトを設定する (既定 10 秒)。10.3 参照
 
 ---
