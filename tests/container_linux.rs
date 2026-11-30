@@ -105,14 +105,17 @@ fn assert_io_error(err: &Error) {
 ///
 /// Runtime 外 Drop や明示 `rm` の後で使う。両者とも呼び出し復帰時点で削除試行 (または
 /// 削除処理) が終わっているため、ポーリング無しの 1 ショット判定で足りる。
+/// 不在時の検査エラー出力 (Podman はイメージ照会の失敗も stderr に書く) で
+/// テストログを汚さないよう、出力は捕捉して失敗時だけメッセージに含める。
 fn assert_absent_once_blocking(id: &str) {
-    let status = std::process::Command::new("docker")
+    let output = std::process::Command::new("docker")
         .args(["inspect", id])
-        .status()
+        .output()
         .expect("docker inspect の実行に失敗した");
     assert!(
-        !status.success(),
-        "削除試行完了直後は 1 ショット inspect で不在であること: {id}"
+        !output.status.success(),
+        "削除試行完了直後は 1 ショット inspect で不在であること: {id}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -123,17 +126,18 @@ fn assert_absent_once_blocking(id: &str) {
 /// 内で完了を待つため、いずれもポーリング無しの 1 ショット判定で足りる。
 async fn assert_absent_once(id: &str) {
     let id_owned = id.to_string();
-    let status = tokio::task::spawn_blocking(move || {
+    let output = tokio::task::spawn_blocking(move || {
         std::process::Command::new("docker")
             .args(["inspect", &id_owned])
-            .status()
+            .output()
             .expect("docker inspect の実行に失敗した")
     })
     .await
     .expect("docker inspect の spawn_blocking に失敗した");
     assert!(
-        !status.success(),
-        "削除完了直後は 1 ショット inspect で不在であること: {id}"
+        !output.status.success(),
+        "削除完了直後は 1 ショット inspect で不在であること: {id}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -348,11 +352,18 @@ mod interaction {
     ///
     /// 再 start 時に世代管理 (bump + 再武装) が正しく動作し、
     /// 旧世代の exit code が新世代に漏れないことを検証する。
-    /// `sleep 2; exit 42` を使い、再 start 後に exit code を確認する猶予を確保する。
+    /// 初回起動だけ exit 42 し、再 start 後は running を維持するコマンドを使い、
+    /// 高負荷で再 start に時間がかかっても検証が成立するようにする。
     #[tokio::test]
     async fn alpine_exit_code_after_restart_returns_none() {
         let container = GenericImage::new("alpine", "latest")
-            .with_cmd(["sh", "-c", "sleep 2; exit 42"])
+            .with_cmd([
+                "sh",
+                "-c",
+                // `/tmp/restarted` はコンテナの書き込みレイヤに残るため、
+                // 再 start では sleep 30 側に分岐して running を維持する。
+                "if [ -f /tmp/restarted ]; then sleep 30; else touch /tmp/restarted; sleep 2; exit 42; fi",
+            ])
             .start()
             .await
             .expect("alpine コンテナの起動に失敗した");

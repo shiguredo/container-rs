@@ -69,6 +69,42 @@ jobs:
           done
       - run: cargo test --all-features
 
+  # Linux ランタイムとして Podman でも動くことを検証する。
+  # テストの一部は補助的に docker CLI を使うため、docker CLI の接続先も
+  # DOCKER_HOST で Podman の Docker 互換 API に向ける。
+  test-linux-podman:
+    name: test-linux-podman
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # rust-toolchain.toml に固定した MSRV のツールチェーンを導入する
+      - run: rustup show
+      # Podman の Docker 互換 API を rootful で起動する。ランナーには Podman が
+      # プリインストールされているため、追加のインストールは行わない。
+      # `/run/podman` は root 専用 (0700) で作成され、ソケットも root 所有のため、
+      # テストを実行する runner ユーザーが接続できるようディレクトリとソケットの
+      # パーミッションを緩める (使い捨ての CI 環境に限る)。
+      - name: Start Podman API service
+        run: |
+          podman --version
+          sudo systemctl enable --now podman.socket
+          sudo chmod 755 /run/podman
+          sudo chmod 666 /run/podman/podman.sock
+          ls -ld /run/podman /run/podman/podman.sock
+          echo "DOCKER_HOST=unix:///run/podman/podman.sock" >> "$GITHUB_ENV"
+          DOCKER_HOST=unix:///run/podman/podman.sock docker version
+      # テストが並列で一斉に pull すると Docker Hub の匿名 pull 上限 (429) に達するため、
+      # 未キャッシュのイメージだけ事前に pull しておく
+      - name: Pull test images
+        run: |
+          for image in alpine:latest; do
+            sudo podman image inspect "$image" > /dev/null 2>&1 || sudo podman pull "$image"
+          done
+      - run: cargo test --all-features
+
   test-apple-container:
     name: test-apple-container
     needs: lint
@@ -128,7 +164,7 @@ jobs:
           RUN_CONTAINER_TESTS: "1"
 
   slack_notify:
-    needs: [lint, test-linux-docker, test-apple-container]
+    needs: [lint, test-linux-docker, test-linux-podman, test-apple-container]
     timeout-minutes: 5
     runs-on: ubuntu-slim
     if: ${{ always() }}

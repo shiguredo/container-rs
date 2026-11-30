@@ -17,9 +17,13 @@
   - @voluntas
 - [ADD] `with_network_alias` / `with_network_aliases` でコンテナのネットワークエイリアスを指定できるようにする
   - @voluntas
+- [ADD] Linux で Docker に加えて Podman の Docker 互換 API に接続できるようにする
+  - @voluntas
 
 ### misc
 
+- [UPDATE] CI で Linux ランタイムとして Podman を使うテストを実行する
+  - @voluntas
 - [UPDATE] モジュール定義を `mod.rs` から `<module>.rs` 形式に統一する
   - @voluntas
 

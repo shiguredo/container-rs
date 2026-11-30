@@ -11,6 +11,11 @@
 //! ソケットを閉じられるよう `try_clone()` した複製をハンドルに保持する。
 //! `try_clone` 失敗時は複製が無いため、`log_stop` フラグと後続の remove
 //! (デーモン側が接続を閉じる) による停止に頼る。
+//!
+//! レスポンスヘッダの受信はセッション開始の条件にしない。Podman は無出力の
+//! follow ログで最初のログ行が書かれるまでヘッダを送らないため、ヘッダ待ちを
+//! 起動条件にすると無出力コンテナで起動がブロックする。起動成功は接続と
+//! リクエスト送信の完了で通知し、ヘッダ検証はバックグラウンドで行う。
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -40,8 +45,8 @@ const FRAME_HEADER_LEN: usize = 8;
 /// 1 回の poll / read で共有バッファから引き出す上限バイト数。
 const READ_CHUNK: usize = 8192;
 
-/// ログセッションの起動 (接続・リクエスト送信・ヘッダ検証) に適用するタイムアウト。
-/// デーモン無応答時の無限ブロックを抑止する。起動成功後は解除する。
+/// ログ取得の接続・書き込みに適用するタイムアウト。
+/// デーモン無応答時の無限ブロックを抑止する。follow ログの読み取り開始後は解除する。
 const LOG_SESSION_TIMEOUT: Option<Duration> = Some(Duration::from_secs(30));
 
 /// `std::io::Error::other` の短縮形。内部エラーを Read エラーとして上位に包む。
@@ -504,9 +509,10 @@ fn run_log_session(
     // `_guard` の Drop で `terminate_all` が呼ばれ、待機中のリーダーを起こして完了フラグを立てる。
 }
 
-/// 接続・リクエスト送信・ヘッダ検証を行い、成功したら demux ループを回す。
+/// 接続・リクエスト送信を行い、成功したら demux ループを回す。
 ///
-/// ヘッダ検証に成功した時点で `started` を `Ok` で消費し、呼び出し側に起動成功を通知する。
+/// 接続とリクエスト送信が完了した時点で `started` を `Ok` で消費し、呼び出し側に
+/// 起動成功を通知する。レスポンスヘッダの検証は通知後にバックグラウンドで行う。
 fn start_and_demux(
     socket_path: &str,
     id: &str,
@@ -514,11 +520,8 @@ fn start_and_demux(
     started: &mut Option<tokio::sync::oneshot::Sender<crate::core::error::Result<()>>>,
 ) -> crate::core::error::Result<()> {
     let mut stream = UnixStream::connect(socket_path)?;
-    // デーモン無応答時の無限ブロックを抑止するため起動検証にタイムアウトを設定する。
-    // demux_loop 移行前に解除する (follow ストリームは legitimately 長時間無ログになり得る)。
-    stream
-        .set_read_timeout(LOG_SESSION_TIMEOUT)
-        .map_err(|e| crate::core::error::Error::other(e.to_string()))?;
+    // デーモン無応答時の無限ブロックを抑止するため、リクエスト送信にタイムアウトを
+    // 設定する。読み取りはヘッダ待ちでブロックし得るため開始前に解除する。
     stream
         .set_write_timeout(LOG_SESSION_TIMEOUT)
         .map_err(|e| crate::core::error::Error::other(e.to_string()))?;
@@ -542,10 +545,12 @@ fn start_and_demux(
 
     let mut decoder = log_stream_decoder();
     decoder.set_request_method("GET");
-    read_and_validate_head(&mut stream, &mut decoder)?;
 
-    // 起動成功を通知 (demux ループは継続する)。送信失敗は呼び出し側が去った
-    // (キャンセルされた) ことを意味するため、demux に進まず即終了する (タスクのリーク防止)。
+    // 接続とリクエスト送信が完了した時点で起動成功を通知する。レスポンスヘッダの
+    // 受信を起動条件にしない理由: Podman の follow ログは最初のログ行が書かれるまで
+    // レスポンスヘッダを送らず、無出力コンテナで 30 秒ブロックするため。
+    // ヘッダ検証はバックグラウンドで継続し、失敗時はセッションを終端して
+    // リーダーへ EOF を通知する。
     if let Some(tx) = started.take()
         && tx.send(Ok(())).is_err()
     {
@@ -561,6 +566,7 @@ fn start_and_demux(
         .set_write_timeout(None)
         .map_err(|e| crate::core::error::Error::other(e.to_string()))?;
 
+    read_and_validate_head(&mut stream, &mut decoder)?;
     demux_loop(&mut stream, &mut decoder, handle)
 }
 

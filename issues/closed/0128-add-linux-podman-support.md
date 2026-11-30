@@ -1,7 +1,7 @@
 # 機能追加: Linux で Docker の代わりに Podman を利用できるようにする
 
 - Created: 2026-11-30
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-11-30
 - Branch: feature/add-podman-support
 - Polished: {YYYY-MM-DD}
 
@@ -59,3 +59,15 @@ Podman を標準の選択肢として使えるようにし、CI でも Podman �
 - Podman 4.9.3 で Linux の統合テストが全件成功すること。
 - CI の `test-linux-docker` と `test-linux-podman` の両ジョブが成功すること。
 - README / docs / CHANGES が更新されていること。
+
+## 解決方法
+
+- `DockerClient::detect` で `DOCKER_HOST` を最優先し、未設定時は rootful Docker → rootless Docker → rootless Podman → rootful Podman の順にソケットを探索するようにした。`DOCKER_HOST` の解釈と探索順は単体テストで検証する。
+- Podman の API 差分を吸収した。
+  - archive 取得の 404 は、`cause` / `message` が `no such file or directory` の場合を `ContainerPathNotFound` とする。
+  - `copy_to` から `copyUIDGID=true` を外し、tar ヘッダの uid / gid を保持する。
+  - follow ログは接続と送信の完了で起動成功とし、ヘッダ検証をバックグラウンド化した。
+  - force 削除の前に `stop?t=0` を送り、Podman の StopTimeout 待ちを回避した。
+- `.github/workflows/ci.yml` に `test-linux-podman` ジョブを追加した。ubuntu-24.04 の Podman 4.9.3 を rootful で起動し、`/run/podman` とソケットの権限を runner ユーザー向けに緩めて `DOCKER_HOST` 経由で全テストを実行する。
+- README / docs / CHANGES を更新した。
+- CI の `test-linux-docker` と `test-linux-podman` が成功した。

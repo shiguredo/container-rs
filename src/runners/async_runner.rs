@@ -604,8 +604,10 @@ async fn rollback_remove(id: &str, remove_future: impl std::future::Future<Outpu
 
 /// Linux でログストリームの起動が必須か。
 ///
-/// `WaitFor::Log` を使うか `with_log_consumer` が登録されている場合は、起動失敗を
-/// fail-fast + remove に振る。それ以外は空リーダーへのフォールバックを許す。
+/// `WaitFor::Log` を使うか `with_log_consumer` が登録されている場合は、接続・送信の
+/// 失敗を fail-fast + remove に振る。それ以外は空リーダーへのフォールバックを許す。
+/// レスポンスヘッダの受信は非同期に検証するため、この判定は HTTP ステータスの
+/// 失敗を同期的に検出しない (無出力コンテナで起動をブロックしないため)。
 #[cfg(target_os = "linux")]
 fn linux_log_stream_required<I: Image>(
     req: &ContainerRequest<I>,
@@ -620,8 +622,8 @@ fn linux_log_stream_required<I: Image>(
 /// Linux のログストリーム (`?follow=true`) を起動し、LogConsumer 配信タスクを spawn する。
 ///
 /// 起動成功時は `ContainerLogSource::DockerStream` と再 start 用の consumer Arc を返す。
-/// 起動失敗時は `log_required` なら Keep ゲート付き明示 rm でロールバックして `Err` を返し、
-/// それ以外は warn して `ContainerLogSource::None` にフォールバックする。
+/// 接続・送信の失敗時は `log_required` なら Keep ゲート付き明示 rm でロールバックして
+/// `Err` を返し、それ以外は warn して `ContainerLogSource::None` にフォールバックする。
 #[cfg(target_os = "linux")]
 async fn start_linux_log_stream(
     client: &crate::core::client::DockerClient,

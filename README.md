@@ -21,7 +21,7 @@ Please read <https://github.com/shiguredo/oss> before use.
 Apple の [container](https://github.com/apple/container) 対応をメインとする Rust 用テストコンテナライブラリです。
 
 - **macOS**: container の XPC API を叩く実装を自前で持ちます。Docker Desktop は不要です。本ライブラリのメイン対象です。対応範囲は [testcontainers-rs / Apple Container / Docker Engine API の比較](docs/TESTCONTAINERS.md) を参照してください。
-- **Linux**: Docker Engine API を利用します。
+- **Linux**: Docker Engine API を利用します。Docker だけでなく Podman の Docker 互換 API にも接続できます。
 
 > [!WARNING]
 > Linux ではライフサイクル (start / exec / stop / rm / Drop) に加えログ関連 (stdout / stderr / ログ待機 / LogConsumer) とファイルコピー (`copy_file_from` / `with_copy_to`) とヘルスチェック待機 (`with_health_check` / `WaitFor::healthcheck`) と exec の stdout / stderr / env 取得と bridge IP 取得も動くが、`with_ssh` / `with_masked_paths` / `with_readonly_paths` / `with_kernel` とネットワークの自動作成・自動削除などは未対応のままである。ログ 1-shot 取得・`copy_file_from` は 64 MiB 上限で、超過時はエラーを返す (切り詰めない)。対応範囲は [testcontainers-rs / Apple Container / Docker Engine API の比較](docs/TESTCONTAINERS.md) を参照してください。
@@ -41,7 +41,9 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | OS | ランタイム | 備考 |
 |:--|:--|:--|
 | macOS 26 (Apple Silicon) | `container` (`brew install container`) | macOS 26・Apple container 1.2.0 以上必須 |
-| Linux | Docker Engine (Docker Engine API 互換) | Podman 等 API 互換ランタイムも可 |
+| Linux | Docker Engine または Podman (Docker Engine API 互換) | Podman は Docker 互換 API を起動しておくこと |
+
+Linux では Docker と Podman の Unix ドメインソケットを自動検出します。Podman を使う場合の起動方法、接続先の指定、注意点は [docs/PODMAN.md](docs/PODMAN.md) を参照してください。
 
 ## インストール
 
