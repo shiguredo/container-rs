@@ -43,17 +43,7 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | macOS 26 (Apple Silicon) | `container` (`brew install container`) | macOS 26・Apple container 1.2.0 以上必須 |
 | Linux | Docker Engine または Podman (Docker Engine API 互換) | Podman は Docker 互換 API を起動しておくこと |
 
-### Linux の接続先解決
-
-Linux では、次の優先順位で Unix ドメインソケットを探して接続します。ソケットの存在確認だけを行い、接続は最初の API 呼び出しまで行いません。
-
-1. `DOCKER_HOST`
-2. `/var/run/docker.sock` (rootful Docker)
-3. `$XDG_RUNTIME_DIR/docker.sock` (rootless Docker)
-4. `$XDG_RUNTIME_DIR/podman/podman.sock` (rootless Podman)
-5. `/run/podman/podman.sock` (rootful Podman)
-
-`DOCKER_HOST` は Docker CLI と同じく `unix:///path/to/socket` 形式、または絶対パスを指定します。`tcp://` など Unix ドメインソケット以外の形式は未対応で、指定すると `ClientError::Configuration` になります。Podman を使う場合は、あらかじめ `podman system service --time=0` などで Docker 互換 API を起動しておいてください。rootful Podman の `/run/podman/podman.sock` は root 所有のため、実行ユーザーが接続できる権限が必要です。Podman 4 系のヘルスチェックは systemd のタイマーで実行されるため、`with_health_check` / `WaitFor::healthcheck` を使う場合は systemd が動作する環境が必要です。
+Linux では Docker と Podman の Unix ドメインソケットを自動検出します。Podman を使う場合の起動方法、接続先の指定、注意点は [docs/PODMAN.md](docs/PODMAN.md) を参照してください。
 
 ## インストール
 
