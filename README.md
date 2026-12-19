@@ -51,8 +51,8 @@ macOS では Apple container のサービスを起動しておいてください
 
 ```toml
 [dependencies]
-shiguredo_container = { version = "2026.1", features = ["blocking", "http_wait_plain"] }
-tokio = { version = "1.53", features = ["full"] }
+shiguredo_container = { version = "2026.2", features = ["blocking", "http_wait_plain"] }
+tokio = { version = "1.54", features = ["full"] }
 ```
 
 ## はじめかた

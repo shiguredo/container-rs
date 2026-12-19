@@ -11,6 +11,10 @@
 
 ## develop
 
+## 2026.2.0
+
+**リリース日**: 2026-12-19
+
 - [CHANGE] 最小 Rust バージョン (MSRV) を 1.95 に引き上げる
   - @voluntas
 - [CHANGE] `Image` トレイトの `tag()` を `image_selection()` に置き換え、`ImageSelection` / `ImageReference` によるタグ・ダイジェスト・タグとダイジェストの組の選択に対応する
