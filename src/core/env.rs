@@ -2,6 +2,18 @@
 
 use std::collections::BTreeMap;
 
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` のとき、コンテナの自動削除を抑止する。
+///
+/// テスト終了後にコンテナを残して調査したい場合に使う。`Drop` 時の自動削除と
+/// 起動失敗時のロールバックだけを抑止し、明示的な `rm` には影響しない。
+/// `keep` 以外の値や未設定のときは通常どおり自動削除する。
+pub(crate) fn keep() -> bool {
+    matches!(
+        std::env::var("SHIGUREDO_CONTAINER_COMMAND").as_deref(),
+        Ok("keep")
+    )
+}
+
 /// `KEY=VALUE` 形式の env リストを生成する。
 ///
 /// `base` に `overrides` を上書きしてから `KEY=VALUE` のリストに整形する。

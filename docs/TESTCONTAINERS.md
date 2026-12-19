@@ -236,7 +236,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 
 | API | 本家 | Apple Container | Docker Engine API | 備考 |
 |:--|:--|:--|:--|:--|
-| `async fn start(self) -> Result<ContainerAsync<I>>` | あり | 対応 | 対応 | XPC `containerCreate` → `containerBootstrap` → `containerStartProcess` → `containerCopyIn`。create / bootstrap / start_process / copy / ログ FD 取得失敗時の `remove` を行う。ログ FD 取得失敗かつ `WaitFor::Log` ありの場合は明示エラー (10.1 のログ待機とも関連) / Docker: resolve → pull → create → copy (`PUT /archive`) → start → `container_state` → ready まで完結。logs ストリーム (`?follow=true`) を起動し Log 待機 / `with_log_consumer` に対応。起動失敗時は Log 待機 / consumer 使用なら fail-fast + remove、それ以外は warn + 空リーダー |
+| `async fn start(self) -> Result<ContainerAsync<I>>` | あり | 対応 | 対応 | XPC `containerCreate` → `containerBootstrap` → `containerStartProcess` → `containerCopyIn`。create / bootstrap / start_process / copy / ログ FD 取得失敗時の `remove` を行う (`SHIGUREDO_CONTAINER_COMMAND=keep` 指定時は行わない)。ログ FD 取得失敗かつ `WaitFor::Log` ありの場合は明示エラー (10.1 のログ待機とも関連) / Docker: resolve → pull → create → copy (`PUT /archive`) → start → `container_state` → ready まで完結。logs ストリーム (`?follow=true`) を起動し Log 待機 / `with_log_consumer` に対応。起動失敗時は Log 待機 / consumer 使用なら fail-fast + remove、それ以外は warn + 空リーダー |
 | `async fn pull_image(self) -> Result<ContainerRequest<I>>` | あり | 対応 | 対応 | XPC `imagePull` / Docker: DockerClient::pull_image を直接呼ぶ (進捗ストリームは 64 MiB 上限・超過時エラー) |
 
 ## 4. `SyncRunner` トレイト (`runners::SyncRunner`, feature = `blocking`)
@@ -268,7 +268,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `async fn exit_code(&self) -> Result<Option<i64>>` | あり | 対応 | 部分対応 | macOS: バックグラウンド wait のキャッシュ優先、停止済みかつ未観測なら 5 秒タイムアウトで都度 `containerWait` を呼び取得を試みる (取得失敗時は `Ok(None)`) / Docker: バックグラウンド wait スレッド (`POST /containers/{id}/wait?condition=not-running`) の観測済みキャッシュのみ。未観測のときは停止後も `None` |
 | `async fn copy_file_from<T>(&self, path, target: T) -> Result<T::Output>` | あり | 対応 | 対応 | XPC `containerCopyOut` でホスト上の一時ファイルに書き出し、`CopyFileFromContainer` に流し込む / Docker: `GET /containers/{id}/archive` の tar を自前 ustar パーサで展開し先頭 regular file を渡す。ディレクトリは `IsDirectory`、source は絶対パス必須。tar 全体は 64 MiB 上限・超過時エラー (macOS 側にこの上限は無い)。404 はコンテナ内パス不存在 `ContainerPathNotFound` / コンテナ不存在 `ContainerNotFound` をボディの daemon メッセージで区別 |
 | `async fn rm(mut self) -> Result<()>` | あり | 対応 | 対応 | XPC `containerDelete` / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
-| `fn rm_blocking(mut self) -> Result<()>` | なし | shiguredo 拡張 | shiguredo 拡張 | `block_on` を使わず `remove_blocking` (同期 I/O) を直接呼び出す。tokio Runtime 内の同期コンテキスト (Drop ガードや `spawn_blocking` 内) から呼んでも deadlock しない。`force=true`、404 は冪等成功 |
+| `fn rm_blocking(mut self) -> Result<()>` | なし | shiguredo 拡張 | shiguredo 拡張 | `block_on` を使わず `remove_blocking` (同期 I/O) を直接呼び出す。tokio Runtime 内の同期コンテキスト (Drop ガードや `spawn_blocking` 内) から呼んでも deadlock しない。`force=true`、404 は冪等成功。`SHIGUREDO_CONTAINER_COMMAND=keep` でも削除する |
 
 ### 6.2 RawContainer のメソッド (本家では Deref 経由、shiguredo では ContainerAsync に直接)
 
@@ -289,7 +289,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `fn stderr(&self, follow: bool) -> Pin<Box<dyn AsyncBufRead + Send>>` | あり | 対応 | 対応 | `containerLogs` から取得した stderr FD を非同期に読む。`follow=true` は追記ポーリング (init 終了 / Drop で EOF)。Apple の 2 本目 FD は bootlog であり、アプリの stderr は stdout 側に混流する (macOS の stderr 待機の制約は 10.1 参照) / Docker: demux が STREAM_TYPE で分離するため本当に stderr のみ。8 MiB リング (上限超過で先頭 drop)。`follow=false` は各ストリーム 64 MiB 上限・超過時エラー |
 | `async fn stdout_to_vec(&self) -> Result<Vec<u8>>` | あり | 対応 | 対応 | `stdout` リーダーから全文読み出す / Docker: `?follow=false&tail=all` の 1-shot 取得で全ログを読み切る (各ストリーム 64 MiB 上限・超過時エラー。macOS 側にこの上限は無い) |
 | `async fn stderr_to_vec(&self) -> Result<Vec<u8>>` | あり | 対応 | 対応 | `stderr` リーダーから全文読み出す / Docker: `?follow=false&tail=all` の 1-shot 取得で全ログを読み切る (各ストリーム 64 MiB 上限・超過時エラー。macOS 側にこの上限は無い) |
-| `Drop` impl | あり | 部分対応 | 対応 | Runtime 内は専用 std スレッドで `remove_blocking` を実行し `DROP_REMOVE_TIMEOUT` (5 秒) を上限に完了を待つ (timeout 超過時は best-effort、削除スレッドは裏で継続)、Runtime 外は呼び出しスレッドで `remove_blocking` を同期実行 (試行終了まで待つが成功は非保証)。いずれも失敗は `tracing::error` のみで呼び出し側には届かない。常に `force=true`、404 は冪等成功 |
+| `Drop` impl | あり | 部分対応 | 対応 | Runtime 内は専用 std スレッドで `remove_blocking` を実行し `DROP_REMOVE_TIMEOUT` (5 秒) を上限に完了を待つ (timeout 超過時は best-effort、削除スレッドは裏で継続)、Runtime 外は呼び出しスレッドで `remove_blocking` を同期実行 (試行終了まで待つが成功は非保証)。いずれも失敗は `tracing::error` のみで呼び出し側には届かない。常に `force=true`、404 は冪等成功。`SHIGUREDO_CONTAINER_COMMAND=keep` のときは Drop では削除しない (明示 `rm` / `rm_blocking` は削除する) |
 
 ## 7. `Container<I>` (sync 版, feature = `blocking`)
 
@@ -855,7 +855,7 @@ shiguredo は reqwest ではなく `shiguredo_http11` + `tokio::net::TcpStream` 
 
 ### watchdog の仕組み (macOS)
 
-本家のシグナルハンドラ方式は SIGKILL / SIGSEGV では動かないため、shiguredo は外部 reaper プロセス方式を採る。`watchdog` feature 有効時、最初のコンテナ起動で reaper (`/bin/sh`) を別プロセスグループで起動し、`create_container` 成功直後にコンテナ ID を pipe 経由で登録する (bootstrap / start / copy 途中のクラッシュでも孤立を掃除するため)。テストプロセスが死ぬと (シグナル種別を問わず) pipe が EOF になり、reaper が登録済みコンテナを `container rm --force` で削除する。通常終了時は Drop が先に削除しているため reaper の rm は無害に失敗する。
+本家のシグナルハンドラ方式は SIGKILL / SIGSEGV では動かないため、shiguredo は外部 reaper プロセス方式を採る。`watchdog` feature 有効時、最初のコンテナ起動で reaper (`/bin/sh`) を別プロセスグループで起動し、`create_container` 成功直後にコンテナ ID を pipe 経由で登録する (bootstrap / start / copy 途中のクラッシュでも孤立を掃除するため)。テストプロセスが死ぬと (シグナル種別を問わず) pipe が EOF になり、reaper が登録済みコンテナを `container rm --force` で削除する。通常終了時は Drop が先に削除しているため reaper の rm は無害に失敗する。`SHIGUREDO_CONTAINER_COMMAND=keep` 指定時は登録しない。
 
 ## 23. `compose` モジュール + `bollard` 再エクスポート
 

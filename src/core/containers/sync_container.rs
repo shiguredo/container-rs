@@ -222,6 +222,11 @@ impl<I: Image> Container<I> {
     /// (共有ランタイムへの再入検出では削除試行自体が未実行、バックエンドからの
     /// エラーでは試行済み失敗)、いずれも `Drop` の削除経路
     /// (Runtime 内なら timeout 付き待機、Runtime 外なら同期試行) に委ねられる。
+    ///
+    /// # 自動削除の抑止
+    ///
+    /// このメソッドは `SHIGUREDO_CONTAINER_COMMAND=keep` でも削除する。環境変数は
+    /// `Drop` 時の自動削除だけを抑止し、明示 `rm` には影響しない。
     pub fn rm(mut self) -> Result<()> {
         if let Some(inner) = self.inner.take() {
             block_on_runtime(self.runtime(), inner.rm())??;
@@ -240,6 +245,11 @@ impl<I: Image> Container<I> {
     /// - 共有ランタイム上で async 削除を待てるなら `rm()` を使う
     /// - 同一共有 Runtime への再入で `rm()` が `Err` を返す場合や、Runtime 内の
     ///   同期コンテキストから削除完了を待ちたい場合はこのメソッドを使う
+    ///
+    /// # 自動削除の抑止
+    ///
+    /// このメソッドは `SHIGUREDO_CONTAINER_COMMAND=keep` でも削除する。環境変数は
+    /// `Drop` 時の自動削除だけを抑止し、明示 `rm` / `rm_blocking` には影響しない。
     pub fn rm_blocking(mut self) -> Result<()> {
         if let Some(inner) = self.inner.take() {
             inner.rm_blocking()?;
@@ -457,7 +467,7 @@ impl<I: Image> Container<I> {
 /// 時点で削除は終わっている。超過時は best-effort。Runtime 外で drop されるときは
 /// 呼び出しスレッドで削除試行が終わるまで待つが成功は保証されない。
 /// 詳細な契約は `ContainerAsync` の `Drop` を参照すること。
-///
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` のときは Drop では削除しない (明示 `rm` は削除する)。
 impl<I: Image> Drop for Container<I> {
     fn drop(&mut self) {
         // `ContainerAsync` の Drop に任せる。`rm` 呼出済みなら `inner` は None。
