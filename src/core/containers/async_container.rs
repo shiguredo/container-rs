@@ -1,5 +1,5 @@
 //! `ContainerAsync` — 実行中コンテナのハンドル。
-//! 元の 0.28 の `core::containers::async_container` と同一シグネチャ。
+//! 元の 0.29 の `core::containers::async_container` と同一シグネチャ。
 //!
 //! macOS (XPC) では内部で `XpcClient` を使い、Apple Container の XPC API を叩く。
 
@@ -286,6 +286,23 @@ impl<I: Image> ContainerAsync<I> {
             })
     }
 
+    /// コンテナポートから、テストプロセスが接続する具体的なアドレスを解決する。
+    ///
+    /// ホストを名前解決し、公開バインディングの address family に合うものを選ぶ。
+    /// IPv4 のアドレスとバインディングが揃う場合は IPv4 を優先し、無ければ IPv6 を使う。
+    /// 接続の疎通確認は行わない。TLS のホスト名検証など元のホスト名が必要な場合は
+    /// [`ContainerAsync::get_host`] を別途使うこと。
+    pub async fn get_endpoint(
+        &self,
+        internal_port: impl Into<ContainerPort>,
+    ) -> std::result::Result<std::net::SocketAddr, crate::core::EndpointError> {
+        let host = self.get_host().await?;
+        self.ports()
+            .await?
+            .endpoint_for(&host, internal_port.into())
+            .await
+    }
+
     /// コンテナのブリッジ IP アドレスを取得する。
     pub async fn get_bridge_ip_address(&self) -> Result<IpAddr> {
         match &self.client {
@@ -569,7 +586,7 @@ impl<I: Image> ContainerAsync<I> {
 
         // exec_after_start を実行する (本家の公開 start() と同じ構造)。
         let state = self.container_state().await?;
-        for cmd in self.image.exec_after_start(state)? {
+        for cmd in self.image().exec_after_start_async(state).await? {
             self.exec(cmd).await?;
         }
         Ok(())

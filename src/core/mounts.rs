@@ -1,4 +1,4 @@
-//! マウント関連の型。元の testcontainers 0.28 のサブセット（差分の正は `docs/TESTCONTAINERS.md` の該当節 14）。
+//! マウント関連の型。元の testcontainers 0.29 のサブセット（差分の正は `docs/TESTCONTAINERS.md` の該当節 14）。
 
 /// ファイルシステムマウント。
 #[derive(Debug, Clone)]

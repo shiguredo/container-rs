@@ -36,6 +36,8 @@ use crate::core::error::Result;
 use crate::core::healthcheck::Healthcheck;
 #[cfg(target_os = "linux")]
 use crate::core::mounts::Mount;
+#[cfg(target_os = "linux")]
+use crate::core::network::NetworkAttachment;
 use crate::core::ports::Ports;
 
 /// コンテナの状態 snapshot。`XpcClient::container_state` / `DockerClient::container_state` の結果。
@@ -84,8 +86,7 @@ pub(crate) struct ContainerConfig {
     pub readonly_rootfs: bool,
     pub hostname: Option<String>,
     pub open_stdin: Option<bool>,
-    pub network: Option<String>,
-    pub network_aliases: Vec<String>,
+    pub networks: Vec<NetworkAttachment>,
     pub platform: Option<String>,
     pub extra_hosts: Vec<String>,
 }

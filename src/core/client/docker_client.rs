@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
@@ -16,6 +17,8 @@ use crate::core::client::{ContainerConfig, ContainerSnapshot, HealthProbe, Healt
 use crate::core::containers::request::PortMapping;
 use crate::core::error::{ClientError, Result};
 use crate::core::healthcheck::Healthcheck;
+use crate::core::image::{ImageReference, ImageSelection};
+use crate::core::network::NetworkAttachment;
 use crate::core::ports::{ContainerPort, Ports};
 
 /// Docker daemon の既定 Unix ソケット。
@@ -252,20 +255,38 @@ impl DockerClient {
     /// pull は呼び出し側 (async_runner の `resolve_or_pull_linux`) が
     /// `ImageNotFound` のときだけ行う (macOS と同じ規則。この関数内の pull による
     /// 二重構造は廃止した)。
-    pub(crate) async fn resolve_image_descriptor(&self, descriptor: &str) -> Result<String> {
-        // path セグメントの `/` を生のまま埋め込むとルートが壊れる
-        // (例: `ghcr.io/org/app:tag` → `/images/ghcr.io/org/...`)。
-        let path = format!("/images/{}/json", percent_encode(descriptor));
-        let response = self.request("GET", &path, None).await?;
-        match response.status_code() {
-            200 => Ok(descriptor.to_string()),
-            404 => Err(ClientError::ImageNotFound(descriptor.to_string()).into()),
-            _ => Err(ClientError::Other(format!(
-                "failed to resolve image {descriptor}: {}",
-                response.status_code()
-            ))
-            .into()),
+    pub(crate) async fn resolve_image_descriptor(
+        &self,
+        descriptor: &ImageReference,
+    ) -> Result<String> {
+        // tag@digest の指定では、タグとダイジェストの組ではなくダイジェストだけの
+        // 参照 (name@digest) を先に照合する。0.29 でも Docker は digest で内容を選ぶ。
+        let mut candidates = Vec::new();
+        if matches!(descriptor.selection(), ImageSelection::TagAndDigest { .. })
+            && let Some(digest_ref) = descriptor.digest_reference()
+        {
+            candidates.push(digest_ref);
         }
+        let descriptor_string = descriptor.to_string();
+        candidates.push(descriptor_string.clone());
+        for candidate in &candidates {
+            // path セグメントの `/` を生のまま埋め込むとルートが壊れる
+            // (例: `ghcr.io/org/app:tag` → `/images/ghcr.io/org/...`)。
+            let path = format!("/images/{}/json", percent_encode(candidate));
+            let response = self.request("GET", &path, None).await?;
+            match response.status_code() {
+                200 => return Ok(candidate.clone()),
+                404 => continue,
+                _ => {
+                    return Err(ClientError::Other(format!(
+                        "failed to resolve image {candidate}: {}",
+                        response.status_code()
+                    ))
+                    .into());
+                }
+            }
+        }
+        Err(ClientError::ImageNotFound(descriptor_string).into())
     }
 
     /// コンテナを作成する。
@@ -309,6 +330,39 @@ impl DockerClient {
             .try_into()
             .map_err(|e: nojson::JsonParseError| ClientError::Json(e.to_string()))?;
         Ok(id)
+    }
+
+    /// 既存のコンテナを追加のネットワークへ接続する。
+    ///
+    /// `POST /networks/{network}/connect` を呼び、エイリアスを
+    /// `EndpointConfig.Aliases` に載せる。2 つ目以降のネットワーク添付で使う。
+    pub(crate) async fn connect_network(
+        &self,
+        network: &str,
+        container: &str,
+        aliases: &[String],
+    ) -> Result<()> {
+        let path = format!("/networks/{}/connect", percent_encode(network));
+        let mut body = String::from("{\"Container\":");
+        body.push_str(&escape_json(container));
+        body.push_str(",\"EndpointConfig\":{");
+        if !aliases.is_empty() {
+            body.push_str("\"Aliases\":");
+            body.push_str(&json_array(aliases));
+        }
+        body.push_str("}}");
+        let response = self
+            .request("POST", &path, Some(body.into_bytes()))
+            .await
+            .map_err(|error| ClientError::ConnectNetwork(error.to_string()))?;
+        if response.status_code() >= 400 {
+            return Err(ClientError::ConnectNetwork(format!(
+                "{container} -> {network}: status {}",
+                response.status_code()
+            ))
+            .into());
+        }
+        Ok(())
     }
 
     /// コンテナを起動する。
@@ -1164,8 +1218,7 @@ struct CreateContainerBody {
     healthcheck: Option<Healthcheck>,
     hostname: Option<String>,
     open_stdin: Option<bool>,
-    network: Option<String>,
-    network_aliases: Vec<String>,
+    networks: Vec<NetworkAttachment>,
 }
 
 impl CreateContainerBody {
@@ -1250,13 +1303,16 @@ impl CreateContainerBody {
                 readonly_rootfs: config.readonly_rootfs,
                 extra_hosts: config.extra_hosts,
                 mounts,
+                network_mode: config
+                    .networks
+                    .first()
+                    .map(|network| network.name().to_string()),
             },
             exposed_ports,
             healthcheck: config.health_check,
             hostname: config.hostname,
             open_stdin: config.open_stdin,
-            network: config.network,
-            network_aliases: config.network_aliases,
+            networks: config.networks,
         })
     }
 
@@ -1314,13 +1370,15 @@ impl CreateContainerBody {
         if self.open_stdin == Some(true) {
             json.push_str(",\"OpenStdin\":true");
         }
-        if let Some(network) = &self.network {
+        if let Some(primary) = self.networks.first()
+            && !primary.is_mode()
+        {
             json.push_str(",\"NetworkingConfig\":{\"EndpointsConfig\":{");
-            json.push_str(&escape_json(network));
+            json.push_str(&escape_json(primary.name()));
             json.push_str(":{");
-            if !self.network_aliases.is_empty() {
+            if !primary.aliases().is_empty() {
                 json.push_str("\"Aliases\":");
-                json.push_str(&json_array(&self.network_aliases));
+                json.push_str(&json_array(primary.aliases()));
             }
             // network の値、EndpointsConfig、NetworkingConfig の 3 つを閉じる。
             json.push_str("}}}");
@@ -1344,6 +1402,8 @@ struct HostConfig {
     extra_hosts: Vec<String>,
     /// Docker Mounts 配列の JSON エントリ (Volume / Tmpfs)。
     mounts: Vec<String>,
+    /// 先頭のネットワーク添付の名前 (またはモード)。Docker の HostConfig.NetworkMode。
+    network_mode: Option<String>,
 }
 
 impl HostConfig {
@@ -1387,6 +1447,10 @@ impl HostConfig {
             json.push_str(",\"Mounts\":[");
             json.push_str(&self.mounts.join(","));
             json.push(']');
+        }
+        if let Some(network_mode) = &self.network_mode {
+            json.push_str(",\"NetworkMode\":");
+            json.push_str(&escape_json(network_mode));
         }
         json.push('}');
         Ok(json)
@@ -1640,13 +1704,29 @@ fn parse_ports(parsed: &nojson::RawJsonOwned) -> Ports {
         };
         if let Ok(bindings) = value.to_array() {
             for binding in bindings {
-                if let Some(host_port) = binding
+                let Some(host_port) = binding
                     .to_member("HostPort")
                     .ok()
                     .and_then(|m| m.optional())
                     .and_then(|v| String::try_from(v).ok())
                     .and_then(|s| s.parse().ok())
-                {
+                else {
+                    continue;
+                };
+                let Some(host_ip) = binding
+                    .to_member("HostIp")
+                    .ok()
+                    .and_then(|m| m.optional())
+                    .and_then(|v| String::try_from(v).ok())
+                    .and_then(|s| s.parse::<IpAddr>().ok())
+                else {
+                    // HostIp が無い・不正な応答は 0.29 と同じく採用しない。
+                    continue;
+                };
+                ports.add_binding(container_port, SocketAddr::new(host_ip, host_port));
+                if host_ip.is_ipv6() {
+                    ports.add_ipv6_mapping(container_port, host_port);
+                } else {
                     ports.add_mapping(container_port, host_port);
                 }
             }
@@ -1847,7 +1927,7 @@ mod tests {
 
     #[test]
     fn parse_ports_extracts_tcp_udp_sctp() {
-        let json = r#"{"NetworkSettings":{"Ports":{"80/tcp":[{"HostPort":"8080"}],"53/udp":[{"HostPort":"5353"}],"5060/sctp":[{"HostPort":"5061"}]}}}"#;
+        let json = r#"{"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"}],"53/udp":[{"HostIp":"0.0.0.0","HostPort":"5353"}],"5060/sctp":[{"HostIp":"0.0.0.0","HostPort":"5061"}]}}}"#;
         let parsed = nojson::RawJsonOwned::parse(json).expect("処理に失敗しないこと");
         let ports = parse_ports(&parsed);
         assert_eq!(
@@ -1864,6 +1944,36 @@ mod tests {
             ports.map_to_host_port_ipv4(5060.sctp()),
             Some(5061),
             "sctp ポートが取得できること"
+        );
+        assert_eq!(
+            ports.bindings(80.tcp()),
+            &["0.0.0.0:8080"
+                .parse::<SocketAddr>()
+                .expect("テスト用アドレスとして読めること")],
+            "IPv4 のバインディングが記録されること"
+        );
+    }
+
+    #[test]
+    fn parse_ports_records_bindings_for_both_families_and_skips_missing_host_ip() {
+        // HostIp が無いエントリは採用せず、IPv4 / IPv6 の両方のバインディングを記録すること。
+        let json = r#"{"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"::","HostPort":"18080"},{"HostIp":"0.0.0.0","HostPort":"18081"},{"HostPort":"18082"}]}}}"#;
+        let parsed = nojson::RawJsonOwned::parse(json).expect("処理に失敗しないこと");
+        let ports = parse_ports(&parsed);
+        assert_eq!(
+            ports.map_to_host_port_ipv4(80.tcp()),
+            Some(18081),
+            "IPv4 のマッピングが残ること"
+        );
+        assert_eq!(
+            ports.map_to_host_port_ipv6(80.tcp()),
+            Some(18080),
+            "IPv6 のマッピングが残ること"
+        );
+        assert_eq!(
+            ports.bindings(80.tcp()).len(),
+            2,
+            "HostIp の無いエントリを除いた 2 件が記録されること"
         );
     }
 
@@ -1946,8 +2056,7 @@ mod tests {
             readonly_rootfs: false,
             hostname: None,
             open_stdin: None,
-            network: None,
-            network_aliases: Vec::new(),
+            networks: vec![],
             platform: None,
             extra_hosts: vec![],
         }
@@ -2555,11 +2664,10 @@ mod tests {
         // network とエイリアスを指定したとき、EndpointsConfig の対象ネットワークに
         // Aliases が載ること。
         let mut config = config_with_mounts(vec![]);
-        config.network = Some("my-net".to_string());
-        config.network_aliases = vec![
-            "api.example.test".to_string(),
-            "db.example.test".to_string(),
-        ];
+        config.networks = vec![NetworkAttachment::from((
+            "my-net",
+            ["api.example.test", "db.example.test"],
+        ))];
         let body = CreateContainerBody::from_config(config).expect("設定の変換に成功すること");
         let json = body.to_json_string().expect("JSON の生成に成功すること");
         // 閉じ括弧の数を目視で数えずに済むよう、生成した JSON 自体がパースできることを
@@ -2577,7 +2685,7 @@ mod tests {
     fn create_body_omits_aliases_when_unspecified() {
         // エイリアス未指定時は EndpointsConfig が空オブジェクトのままであること。
         let mut config = config_with_mounts(vec![]);
-        config.network = Some("my-net".to_string());
+        config.networks = vec![NetworkAttachment::from("my-net")];
         let body = CreateContainerBody::from_config(config).expect("設定の変換に成功すること");
         let json = body.to_json_string().expect("JSON の生成に成功すること");
         nojson::RawJson::parse(&json).expect("生成した JSON がパースできること");

@@ -1,5 +1,5 @@
 //! `Container` — 同期 API のコンテナハンドル。
-//! 元の 0.28 の `core::containers::sync_container` に相当。
+//! 元の 0.29 の `core::containers::sync_container` に相当。
 //!
 //! macOS (XPC) では `ContainerAsync` を内部で `block_on` する同期ラッパー。
 
@@ -292,6 +292,23 @@ impl<I: Image> Container<I> {
         block_on_runtime(self.runtime(), self.inner().get_host_port_ipv6(port))?
     }
 
+    /// コンテナポートから、テストプロセスが接続する具体的なアドレスを解決する。
+    ///
+    /// ホストを名前解決し、公開バインディングの address family に合うものを選ぶ。
+    /// IPv4 のアドレスとバインディングが揃う場合は IPv4 を優先し、無ければ IPv6 を使う。
+    /// 接続の疎通確認は行わない。
+    ///
+    /// # Feature
+    ///
+    /// この API は `blocking` feature が必要です。
+    pub fn get_endpoint(
+        &self,
+        internal_port: impl Into<crate::core::ports::ContainerPort>,
+    ) -> std::result::Result<std::net::SocketAddr, crate::core::EndpointError> {
+        let port = internal_port.into();
+        block_on_runtime(self.runtime(), self.inner().get_endpoint(port))?
+    }
+
     /// stdout を全量読み出して `Vec<u8>` で返す (follow なし)。
     ///
     /// Linux では各ストリーム 64 MiB 上限で、超過時はエラーを返す (切り詰めない)。
@@ -469,7 +486,7 @@ impl<I: Image> Drop for Container<I> {
     }
 }
 
-/// exec の結果 (同期版)。元の 0.28 の `SyncExecResult` と同一シグネチャ。
+/// exec の結果 (同期版)。元の 0.29 の `SyncExecResult` と同一シグネチャ。
 ///
 /// 本家はランタイム上でストリームを読み出すが、shiguredo は exec 完了時点で
 /// 全出力を取得済みのため、バッファ上のリーダーをそのまま返す。

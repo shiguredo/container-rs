@@ -1,5 +1,5 @@
 //! `AsyncRunner` — コンテナを非同期に起動するトレイト。
-//! 元の 0.28 の `runners::async_runner` と同一シグネチャ。
+//! 元の 0.29 の `runners::async_runner` と同一シグネチャ。
 //!
 //! macOS (XPC) では `ContainerRequest<I>` から `ContainerCfg` を構築し、
 //! XPC の `containerCreate` → `containerBootstrap` → `containerStartProcess` を呼ぶ。
@@ -9,6 +9,7 @@ use std::time::Duration;
 use crate::{
     ContainerAsync, ContainerRequest, Image,
     core::{
+        ImageReference,
         client::Client,
         containers::{async_container::ContainerLogSource, request::DEFAULT_STARTUP_TIMEOUT},
         error::{Result, WaitContainerError},
@@ -99,8 +100,8 @@ where
 
             // ネットワークエイリアスは Apple container の AliasPolicy (完全修飾名・
             // 32 個以下) と空文字列・重複の共通規則を pull 前に検証する。
-            crate::core::client::container_cfg::validate_macos_network_aliases(
-                container_req.network_aliases(),
+            crate::core::client::container_cfg::validate_macos_network_attachments(
+                container_req.networks(),
             )?;
 
             // カスタムカーネル指定は pull / resolve より前に検証する (順序の根拠は
@@ -109,7 +110,7 @@ where
                 validate_kernel_path(path)?;
             }
 
-            let descriptor = container_req.descriptor();
+            let image_reference = container_req.image_reference();
 
             // platform を正規化する。許可外文字列は resolve / pull / create に渡さない。
             let (arch, _rosetta, resolve_platform) =
@@ -119,7 +120,7 @@ where
 
             // イメージの descriptor を解決 (amd64 強制 pull / ImageNotFound 時のみ再試行)。
             let desc_raw =
-                resolve_or_pull_macos(&client, &descriptor, arch, resolve_platform).await?;
+                resolve_or_pull_macos(&client, &image_reference, arch, resolve_platform).await?;
 
             // イメージ既定の CMD/ENTRYPOINT を OCI config から解決する。
             // 許可外の生文字列は渡さず、正規化後の resolve_platform のみを渡す。
@@ -281,22 +282,34 @@ where
                 crate::core::containers::request::reject_duplicate_mapped_ports(ports)?;
             }
 
-            // ネットワークエイリアスは空文字列・重複と、user-defined network の
-            // 指定を pull 前に検証する (Docker のデフォルト bridge では解決されない)。
-            crate::core::containers::request::validate_linux_network_aliases(
-                container_req.network().as_deref(),
-                container_req.network_aliases(),
+            // ネットワーク添付は空文字列と、モードの併用・モードへのエイリアスを
+            // pull 前に検証する (Docker のデフォルト bridge では解決されない)。
+            crate::core::containers::request::validate_linux_network_attachments(
+                container_req.networks(),
             )?;
 
-            let descriptor = container_req.descriptor();
+            let image_reference = container_req.image_reference();
 
             // イメージの descriptor を解決。未発見時はプルして再試行。
             let platform = container_req.platform();
-            resolve_or_pull_linux(&client, &descriptor, platform.as_deref()).await?;
+            resolve_or_pull_linux(&client, &image_reference, platform.as_deref()).await?;
 
             // コンテナ設定を構築。
             let config = build_container_config(&container_req);
             let id = client.create_container(config).await?;
+
+            // 2 つ目以降のネットワークへ接続する。先頭のネットワークは create 時の
+            // NetworkingConfig (または NetworkMode) で指定済みである。
+            // connect に失敗した場合はここまでのコンテナをロールバックする。
+            for network in container_req.networks().iter().skip(1) {
+                if let Err(e) = client
+                    .connect_network(network.name(), &id, network.aliases())
+                    .await
+                {
+                    rollback_remove(&id, client.remove(&id, true)).await;
+                    return Err(e);
+                }
+            }
 
             // with_copy_to のファイルを投入する。
             // 起動前投入契約のため、create 後・start 前に実行する。
@@ -396,26 +409,27 @@ where
 #[cfg(target_os = "macos")]
 async fn resolve_or_pull_macos(
     client: &crate::core::client::XpcClient,
-    descriptor: &str,
+    image: &ImageReference,
     arch: &str,
     resolve_platform: Option<&str>,
 ) -> Result<String> {
+    let descriptor = image.to_string();
     // amd64 指定時は既存参照があっても ociPlatform 付き pull を必ず行い、
     // arm64 のみ取得済みの multi-arch 参照で amd64 digest の content_get が
     // 失敗する経路を潰す。未指定時は従来どおり resolve 成功なら pull をスキップする。
     if resolve_platform == Some("linux/amd64") {
-        client.pull_image(descriptor, Some(arch)).await?;
-        return client.resolve_image_descriptor(descriptor).await;
+        client.pull_image(&descriptor, Some(arch)).await?;
+        return client.resolve_image_descriptor(image).await;
     }
 
-    match client.resolve_image_descriptor(descriptor).await {
+    match client.resolve_image_descriptor(image).await {
         Ok(d) => Ok(d),
         Err(crate::Error::Client(ClientError::ImageNotFound(_))) => {
             // arm64 明示時は ociPlatform を送り、未指定時はキーごと省略する。
             client
-                .pull_image(descriptor, resolve_platform.map(|_| arch))
+                .pull_image(&descriptor, resolve_platform.map(|_| arch))
                 .await?;
-            client.resolve_image_descriptor(descriptor).await
+            client.resolve_image_descriptor(image).await
         }
         Err(e) => Err(e),
     }
@@ -429,15 +443,16 @@ async fn resolve_or_pull_macos(
 #[cfg(target_os = "linux")]
 async fn resolve_or_pull_linux(
     client: &crate::core::client::DockerClient,
-    descriptor: &str,
+    image: &ImageReference,
     platform: Option<&str>,
 ) -> Result<()> {
-    match client.resolve_image_descriptor(descriptor).await {
+    let descriptor = image.to_string();
+    match client.resolve_image_descriptor(image).await {
         Ok(_) => Ok(()),
         Err(crate::Error::Client(ClientError::ImageNotFound(_))) => {
-            client.pull_image(descriptor, platform).await?;
+            client.pull_image(&descriptor, platform).await?;
             // pull 後の再 resolve の戻り値 (digest) は未使用のため破棄する。
-            client.resolve_image_descriptor(descriptor).await?;
+            client.resolve_image_descriptor(image).await?;
             Ok(())
         }
         Err(e) => Err(e),
@@ -478,7 +493,7 @@ async fn run_ready_sequence<I: Image>(
         // Linux では非空の exec_after_start は exec 配線に依存する。
         // stdout / stderr メッセージ待ちは Linux では明示エラーになる。
         let state = container.container_state().await?;
-        for cmd in container.image().exec_after_start(state)? {
+        for cmd in container.image().exec_after_start_async(state).await? {
             container.exec(cmd).await?;
         }
 
@@ -551,7 +566,11 @@ fn build_container_config<I: Image>(
     );
 
     crate::core::client::ContainerConfig {
-        image: req.descriptor(),
+        // タグ付きダイジェストの参照はそのまま渡さず、内容を選ぶダイジェスト参照を使う。
+        image: req
+            .image_reference()
+            .digest_reference()
+            .unwrap_or_else(|| req.descriptor()),
         entrypoint: req.entrypoint().map(|e| vec![e.to_string()]),
         cmd: req.cmd().map(|c| c.into_owned()).collect(),
         env,
@@ -570,8 +589,7 @@ fn build_container_config<I: Image>(
         readonly_rootfs: req.readonly_rootfs(),
         hostname: req.hostname().map(|h| h.to_string()),
         open_stdin: req.open_stdin(),
-        network: req.network().clone(),
-        network_aliases: req.network_aliases().to_vec(),
+        networks: req.networks().to_vec(),
         platform: req.platform().as_deref().map(|p| p.to_string()),
         extra_hosts: req
             .hosts()
@@ -1283,8 +1301,8 @@ mod linux_tests {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> crate::core::ImageSelection {
+            crate::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<crate::core::WaitFor> {
