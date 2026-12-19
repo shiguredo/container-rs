@@ -7,7 +7,7 @@ mod reference;
 
 pub use exec::ExecCommand;
 pub use image_ext::ImageExt;
-pub use reference::{ImageReference, ImageSelection, ParseImageReferenceError};
+pub use reference::{ImageReference, ImageSelection};
 
 use std::borrow::Cow;
 use std::future::Future;

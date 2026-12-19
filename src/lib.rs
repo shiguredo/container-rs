@@ -47,7 +47,6 @@
 //! # 環境変数
 //!
 //! - `TESTCONTAINERS_COMMAND`: `keep` を設定すると Drop 時にコンテナを削除しない (デバッグ用)。
-//! - `TESTCONTAINERS_HOST_OVERRIDE`: `get_host()` が返すホストを上書きする (IPv6 は `[::1]` のように角括弧で囲む)。
 
 #![warn(missing_docs)]
 

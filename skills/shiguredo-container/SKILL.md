@@ -58,7 +58,7 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | `WaitFor` | 準備完了待機戦略 (下表参照) |
 | `Error` | エラー型 (下表参照) |
 
-`core::` 経由でエクスポートされる型: `ContainerState`, `ExecResult`, `SyncExecResult`, `ExtraHost`, `PortMapping`, `Host`, `Mount` / `MountType` / `AccessMode` / `MountTmpfsOptions`, `ContainerPort` / `IntoContainerPort` / `Ports`, `CmdWaitFor`, `ImageSelection` / `ImageReference` / `ParseImageReferenceError`, `NetworkAttachment` / `NetworkConfigurationError`, `EndpointError`, copy 系 (`CopyDataSource` / `CopyFileFromContainer` / `CopyFromContainerError` / `CopyTargetOptions` / `CopyToContainer` / `CopyToContainerError`)。待機戦略型は `core::wait::` (`HttpWaitStrategy`, `LogWaitStrategy`, `ExitWaitStrategy` 等)、ログ系は `core::logs::LogFrame` / `core::logs::LogSource` / `core::logs::LogConsumer` / `core::logs::LoggingConsumer`。
+`core::` 経由でエクスポートされる型: `ContainerState`, `ExecResult`, `SyncExecResult`, `ExtraHost`, `PortMapping`, `Host`, `Mount` / `MountType` / `AccessMode` / `MountTmpfsOptions`, `ContainerPort` / `IntoContainerPort` / `Ports`, `CmdWaitFor`, `ImageSelection` / `ImageReference`, `NetworkAttachment` / `NetworkConfigurationError`, `EndpointError`, copy 系 (`CopyDataSource` / `CopyFileFromContainer` / `CopyFromContainerError` / `CopyTargetOptions` / `CopyToContainer` / `CopyToContainerError`)。待機戦略型は `core::wait::` (`HttpWaitStrategy`, `LogWaitStrategy`, `ExitWaitStrategy` 等)、ログ系は `core::logs::LogFrame` / `core::logs::LogSource` / `core::logs::LogConsumer` / `core::logs::LoggingConsumer`。
 
 ### `ImageExt` の主要メソッド
 
@@ -101,7 +101,7 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | `id()`, `image()` | 対応 | 対応 |
 | `ports()`, `get_host_port_ipv4(port)`, `get_host_port_ipv6(port)`, `get_endpoint(port)` | 対応 (`get_endpoint` はホストを名前解決し address family が合う公開バインディングへ接続する `SocketAddr` を返す) | 対応 |
 | `get_bridge_ip_address()` | 対応 (`networks[0].ipv4Address` から抽出) | 対応 (inspect の `NetworkSettings.Networks` 先頭 `IPAddress`) |
-| `get_host()` | `TESTCONTAINERS_HOST_OVERRIDE` があればそれを返し、無ければ `localhost` (不正値は `ClientError::Configuration`) | 同左 |
+| `get_host()` | `localhost` 固定 | `localhost` 固定 |
 | `exec(ExecCommand)` | 対応 (stdout / stderr / env 付き) | 対応 (stdout / stderr / env 付き) |
 | `start()` (再起動), `stop()`, `stop_with_timeout(Option<i32>)`, `is_running()`, `rm()`, `rm_blocking()` | 対応 | 対応 |
 | `container_state()` | **shiguredo 拡張** | 対応 |

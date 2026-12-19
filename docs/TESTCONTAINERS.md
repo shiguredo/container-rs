@@ -26,13 +26,11 @@
 
 testcontainers-rs 0.29.2 の変更のうち、次の範囲を取り込んでいる。
 
-- `ImageSelection` / `ImageReference` / `ParseImageReferenceError` と `Image::image_selection()` (0.28 の `tag()` を置き換え)、`ImageExt::with_digest` / `with_tag_and_digest` / `with_tag` の `tag@digest` 解釈
+- `ImageSelection` / `ImageReference` と `Image::image_selection()` (0.28 の `tag()` を置き換え)、`ImageExt::with_digest` / `with_tag_and_digest` / `with_tag` の `tag@digest` 解釈
 - `NetworkAttachment` と `with_network(impl Into<NetworkAttachment>)` / `with_networks` / `add_network`、`ContainerRequest::networks()`。複数ネットワーク添付とネットワーク単位のエイリアスを両バックエンドで扱う
 - `ContainerState::ports()` / `endpoint()`、`ContainerAsync::get_endpoint` / `Container::get_endpoint`、`Ports::bindings()`、`EndpointError`、address family を揃える endpoint 解決
-- `TESTCONTAINERS_HOST_OVERRIDE` (不正値は `ClientError::Configuration`)
 - `Image::exec_after_start_async`
 - `CopyDataSource::Data(Cow<'static, [u8]>)` と静的ソースからの `From` 実装
-- 既定ラベル `org.testcontainers=true` / `org.testcontainers.managed-by=testcontainers`
 
 次の範囲は追従していない。
 
@@ -100,11 +98,11 @@ README の Linux 注意書きと合わせて読むこと。残ギャップはネ
 
 | 状態 | 件数 |
 |:--|--:|
-| 対応 | 330 |
+| 対応 | 328 |
 | 部分対応 | 18 |
 | 未実装 (実装可能) | 0 |
 | 未実装 (XPC 制約) | 4 |
-| なし | 65 |
+| なし | 67 |
 | shiguredo 拡張 (本家に無い追加 API) | 28 |
 | 内部型/内部関数 (対象外) | 5 |
 
@@ -112,11 +110,11 @@ README の Linux 注意書きと合わせて読むこと。残ギャップはネ
 
 判定内訳の傾向 (Apple Container):
 
-- **対応** (330): 基本的な `Image` / `ImageExt` / `AsyncRunner` / `SyncRunner` / `ContainerRequest` / `WaitFor` / `LogConsumer` / `Mount` / `ContainerPort` / `Error` / `GenericImage` / `Healthcheck` 型はほぼ揃っている
+- **対応** (328): 基本的な `Image` / `ImageExt` / `AsyncRunner` / `SyncRunner` / `ContainerRequest` / `WaitFor` / `LogConsumer` / `Mount` / `ContainerPort` / `Error` / `GenericImage` / `Healthcheck` 型はほぼ揃っている
 - **部分対応** (18): シグネチャあり + 動作するが XPC の情報不足 / 型不一致 / 挙動制約付き (例: `get_host` の自動解決を行わない など)。うち 4 行は「部分対応 (意図的)」で、API 設計上の置き換えによる差分 (10.3 参照)
 - **未実装 (実装可能)** (0): 現状、判定「未実装 (実装可能)」の行は無い
 - **未実装 (XPC 制約)** (4): `WaitFor::Healthcheck` / `healthcheck()` (ヘルス待機)・`with_health_check` (start 時明示エラー)・`HealthWaitStrategy::wait_until_ready` (10.2 参照)。Apple container 側の仕様として存在しないため実装不能。`pause` / `unpause` は `ContainerAsync` が `#[cfg(target_os = "linux")]` でクローズ、sync `Container` はシグネチャ自体を削除したため「なし」に分類
-- **なし** (65): 大半は build 系、feature 系、bollard 由来の詳細エラー型など
+- **なし** (67): 大半は build 系、feature 系、bollard 由来の詳細エラー型など
 - **shiguredo 拡張** (28): `ImageExt::with_init` / `with_ssh` / `with_masked_paths` / `with_readonly_paths` / `with_kernel` (5 行)、`ImageExt::with_network_alias` / `with_network_aliases` (2 行)、`ContainerAsync::container_state` / `rm_blocking` (2 行)、`Container::container_state` / `rm_blocking` (2 行)、`ClientError::XpcConnect` / `Xpc` / `XpcTimeout` / `ImageNotFound` / `ContainerNotFound` / `ContainerPathNotFound` / `Json` / `Other` (8 行)、`ContainerRequest` の `init` / `ssh` accessor (1 行)、`ContainerRequest` の `masked_paths` / `readonly_paths` accessor (1 行)、`ContainerRequest` の `kernel` accessor (1 行)、`ContainerRequest` の `network_aliases` accessor (1 行)、`CopyTargetOptions` の `with_uid` / `with_gid` / `uid()` / `gid()` (4 行)、`HttpWaitStrategy::with_request_timeout` (1 行)
   - 件数は対応表の「shiguredo 拡張」判定の行数。`ContainerRequest` の accessor は対応表ではいずれも 1 行にまとめている
 
@@ -155,7 +153,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `pub fn from_tag(tag: impl Into<String>) -> Self` | あり | 対応 | 対応 | `tag@digest` の形は `TagAndDigest` として解釈する |
 | `Clone, Debug, PartialEq, Eq` | あり | 対応 | 対応 |  |
 
-### 1.2 `ImageReference` / `ParseImageReferenceError` (`core::ImageReference`, `core::ParseImageReferenceError`)
+### 1.2 `ImageReference` (`core::ImageReference`)
 
 | API | 本家 | Apple Container | Docker Engine API | 備考 |
 |:--|:--|:--|:--|:--|
@@ -164,8 +162,8 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `pub fn name(&self) -> &str` | あり | 対応 | 対応 |  |
 | `pub fn selection(&self) -> &ImageSelection` | あり | 対応 | 対応 |  |
 | `impl Display for ImageReference` | あり | 対応 | 対応 | `name:tag` / `name@digest` / `name:tag@digest` |
-| `impl FromStr for ImageReference` | あり | 対応 | 対応 | `container_image_dist_ref` で Docker 参照の構文とダイジェストを検証する。タグ無しの名前は `latest` にする |
-| `pub enum ParseImageReferenceError { Syntax { position, detail }, Digest { detail } }` | あり | 対応 | 対応 |  |
+| `impl FromStr for ImageReference` | あり | なし | なし | 外部 crate に依存しない方針のため未実装。構文の検証は pull / create 時のランタイムに任せる |
+| `pub enum ParseImageReferenceError { Syntax { position, detail }, Digest { detail } }` | あり | なし | なし | `FromStr` を持たないため無し |
 | `impl From<ImageReference> for GenericImage` | あり | 対応 | 対応 | 19 章参照 |
 
 ## 2. `ImageExt` トレイト (`core::image::image_ext::ImageExt`)
@@ -282,7 +280,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `async fn get_host_port_ipv6(&self, port) -> Result<u16>` | あり | 対応 | 対応 | 同上（IPv6 マッピング側） / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
 | `async fn get_endpoint(&self, port) -> Result<SocketAddr, EndpointError>` | あり | 対応 | 対応 | ホストを名前解決し、address family が一致する公開バインディングを選ぶ (IPv4 優先、疎通確認なし) / Apple: `containerList` の `publishedPorts` の HostAddress/HostPort から作ったバインディング / Docker: inspect の `NetworkSettings.Ports` の HostIp/HostPort から作ったバインディング |
 | `async fn get_bridge_ip_address(&self) -> Result<IpAddr>` | あり | 対応 | 対応 | `containerList` の `networks[0].ipv4Address` (CIDRv4) から抽出 / Docker: inspect の `NetworkSettings.Networks` 先頭エントリの `IPAddress` から取得 |
-| `async fn get_host(&self) -> Result<Host>` | あり | 部分対応 | 部分対応 | `TESTCONTAINERS_HOST_OVERRIDE` があればそれを返し、無ければ `localhost`。`Host` は `shiguredo_container::core::host::Host` / Docker: 同上 (bollard の Docker host 解決は行わない) |
+| `async fn get_host(&self) -> Result<Host>` | あり | 部分対応 | 部分対応 | macOS の Apple container は基本的にホスト側からの接続で `127.0.0.1` (`localhost`) が正しい。`Host` は `shiguredo_container::core::host::Host` / Docker: localhost 固定 |
 | `async fn exec(&self, cmd: ExecCommand) -> Result<ExecResult>` | あり | 部分対応 | 対応 | XPC は stdout/stderr/Env 付き。Docker は stdout/stderr/Env 付き (AttachStdout/AttachStderr + multiplexed stream demux。Env はコンテナ env を inspect で取得し exec 分で上書きマージ) |
 | `async fn start(&self) -> Result<()>` | あり | 対応 | 対応 | 停止済みなら Docker `start`。macOS は bootstrap + start_process。ログ再取得 (`refresh_log_streams`) 失敗時は `stop_with_timeout(Some(0))` (SIGKILL) でコンテナを巻き戻してから元のエラーを返す (巻き戻し失敗時は `warn` 記録のみ。次回 start が回復しないため先に `stop()` が必要) / Docker: start_container 配線済み |
 | `async fn stop(&self) -> Result<()>` | あり | 対応 | 対応 | `stop_with_timeout(None)` のエイリアス。timeout 30 秒固定 / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
@@ -327,7 +325,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `image(&self) -> &I` | あり | 対応 | 対応 |  |
 | `network(&self) -> Option<&str>` | あり | 対応 | 対応 | 最初のネットワーク添付の名前またはモード |
 | `networks(&self) -> &[NetworkAttachment]` | あり | 対応 | 対応 | 設定順の添付一覧 |
-| `labels(&self) -> &BTreeMap<String, String>` | あり | 対応 | 対応 | 既定で `org.testcontainers=true` と `org.testcontainers.managed-by=testcontainers` を含む |
+| `labels(&self) -> &BTreeMap<String, String>` | あり | 対応 | 対応 |  |
 | `container_name(&self) -> &Option<String>` | あり | 対応 | 対応 |  |
 | `platform(&self) -> &Option<String>` | あり | 対応 | 対応 | ImageExt::with_platform とセット |
 | `env_vars(&self) -> impl Iterator<...>` | あり | 対応 | 対応 | Image 側と ContainerRequest 側の chain |
@@ -773,7 +771,7 @@ shiguredo は reqwest ではなく `shiguredo_http11` + `tokio::net::TcpStream` 
 
 ### 17.4 `ConfigurationError`
 
-本家の `ConfigurationError` 型 (バリアント: `InvalidDockerHost` / `UnknownCommand` / `WrongPropertiesFormat` (feature = `properties-config`) / `MissingContainerNameAndLabels` (feature = `reusable-containers`) / `InvalidHostOverride` (0.29 で追加)) は存在しない。shiguredo の設定エラーは `ClientError::Configuration(String)` で表す (`TESTCONTAINERS_HOST_OVERRIDE` の不正値もここになる)。
+本家の `ConfigurationError` 型 (バリアント: `InvalidDockerHost` / `UnknownCommand` / `WrongPropertiesFormat` (feature = `properties-config`) / `MissingContainerNameAndLabels` (feature = `reusable-containers`) / `InvalidHostOverride` (0.29 で追加)) は存在しない。shiguredo の設定エラーは `ClientError::Configuration(String)` で表す。
 
 ### 17.5 `WaitContainerError`
 

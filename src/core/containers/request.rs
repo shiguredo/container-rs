@@ -348,13 +348,7 @@ impl<I: Image> From<I> for ContainerRequest<I> {
             container_name: None,
             hostname: None,
             networks: NetworkAttachments::default(),
-            labels: BTreeMap::from([
-                ("org.testcontainers".to_string(), "true".to_string()),
-                (
-                    "org.testcontainers.managed-by".to_string(),
-                    "testcontainers".to_string(),
-                ),
-            ]),
+            labels: BTreeMap::default(),
             env_vars: BTreeMap::default(),
             hosts: BTreeMap::default(),
             mounts: Vec::new(),
@@ -854,30 +848,6 @@ mod tests {
                 "api.example.test".to_string(),
                 "db.example.test".to_string()
             ]
-        );
-    }
-
-    #[test]
-    fn default_labels_match_testcontainers() {
-        // 0.29 で追加された既定ラベルが labels() に見えること。
-        let req = ContainerRequest::from(GenericImage::new("alpine", "latest"));
-        assert_eq!(
-            req.labels().get("org.testcontainers").map(String::as_str),
-            Some("true"),
-            "org.testcontainers=true が既定で付くこと"
-        );
-        assert_eq!(
-            req.labels()
-                .get("org.testcontainers.managed-by")
-                .map(String::as_str),
-            Some("testcontainers"),
-            "managed-by ラベルが既定で付くこと"
-        );
-        let req = req.with_label("org.testcontainers", "false");
-        assert_eq!(
-            req.labels().get("org.testcontainers").map(String::as_str),
-            Some("false"),
-            "明示指定で既定値を上書きできること"
         );
     }
 }

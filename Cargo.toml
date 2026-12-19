@@ -22,8 +22,6 @@ members = ["pbt"]
 [dependencies]
 # base64 エンコード / デコード (レジストリ認証・http_wait_plain)
 base64ct = { version = "1.8", features = ["alloc"] }
-# Docker のイメージ参照 (name:tag@digest) のパースと検証
-container_image_dist_ref = "0.3"
 # XPC bridge で確保したネイティブメモリを解放するため
 libc = "0.2"
 # JSON 処理

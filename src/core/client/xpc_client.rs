@@ -545,8 +545,8 @@ impl XpcClient {
     }
 
     /// イメージの descriptor を解決する。
-    pub(crate) async fn resolve_image_descriptor(&self, image: &str) -> Result<String> {
-        let image = image.to_string();
+    pub(crate) async fn resolve_image_descriptor(&self, image: &ImageReference) -> Result<String> {
+        let image = image.clone();
         call(IMAGE_SERVICE, move |conn| {
             let reply = conn.send("imageList", &[])?;
             let data = reply.data(&k("imageDescriptions")).unwrap_or_default();
@@ -821,9 +821,13 @@ pub(crate) fn normalize_image_reference(image: &str) -> String {
 /// - 空データ / 一致無し → `ImageNotFound`
 /// - 非 UTF-8・パース失敗・非配列 → `Json`
 /// - 参照一致だが `descriptor` 欠落 → `Other` (後続エントリは探さない)
-fn match_image_descriptor(data: &[u8], image: &str) -> std::result::Result<String, ClientError> {
+fn match_image_descriptor(
+    data: &[u8],
+    image: &ImageReference,
+) -> std::result::Result<String, ClientError> {
+    let image_display = image.to_string();
     if data.is_empty() {
-        return Err(ClientError::ImageNotFound(image.to_string()));
+        return Err(ClientError::ImageNotFound(image_display));
     }
 
     let text = std::str::from_utf8(data)
@@ -850,30 +854,30 @@ fn match_image_descriptor(data: &[u8], image: &str) -> std::result::Result<Strin
             Ok(desc) => return Ok(desc.extract().text().to_string()),
             Err(_) => {
                 return Err(ClientError::Other(format!(
-                    "image {image}: matched reference but descriptor is missing"
+                    "image {image_display}: matched reference but descriptor is missing"
                 )));
             }
         }
     }
 
-    Err(ClientError::ImageNotFound(image.to_string()))
+    Err(ClientError::ImageNotFound(image_display))
 }
 
 /// `imageList` の `reference` と照合する候補文字列を返す。
 ///
 /// 通常は渡された参照と正規化後の参照の 2 つ。tag@digest の指定では
 /// ダイジェストだけで選んだ `name@digest` を先頭に加える。
-fn image_lookup_candidates(image: &str) -> Vec<String> {
+fn image_lookup_candidates(image: &ImageReference) -> Vec<String> {
     let mut candidates = Vec::new();
-    if let Ok(reference) = image.parse::<ImageReference>()
-        && let ImageSelection::TagAndDigest { digest, .. } = reference.selection()
+    if matches!(image.selection(), ImageSelection::TagAndDigest { .. })
+        && let Some(digest_ref) = image.digest_reference()
     {
-        let digest_ref = format!("{}@{}", reference.name(), digest);
         candidates.push(normalize_image_reference(&digest_ref));
         candidates.push(digest_ref);
     }
-    candidates.push(image.to_string());
-    candidates.push(normalize_image_reference(image));
+    let descriptor = image.to_string();
+    candidates.push(normalize_image_reference(&descriptor));
+    candidates.push(descriptor);
     candidates
 }
 
@@ -1455,6 +1459,11 @@ impl DisplayJson for InnerId {
 mod tests {
     use super::*;
 
+    /// テスト用の `alpine:latest` 参照を組み立てる。
+    fn alpine_latest_reference() -> ImageReference {
+        ImageReference::new("alpine", ImageSelection::Tag("latest".to_string()))
+    }
+
     #[test]
     fn normalize_tag_with_dot_still_gets_library_prefix() {
         // タグに `.` を含んでも非修飾参照は docker.io/library/ が前置されること (回帰)。
@@ -1742,7 +1751,7 @@ mod tests {
     #[test]
     fn match_image_descriptor_rejects_invalid_json() {
         // 不正 JSON は ImageNotFound ではなく Json になること。
-        let err = match_image_descriptor(b"not-json", "alpine:latest").unwrap_err();
+        let err = match_image_descriptor(b"not-json", &alpine_latest_reference()).unwrap_err();
         assert!(
             matches!(err, ClientError::Json(_)),
             "不正 JSON は ClientError::Json であること: {err:?}"
@@ -1752,7 +1761,7 @@ mod tests {
     #[test]
     fn match_image_descriptor_rejects_non_array_json() {
         // JSON だが配列でない場合も Json になること。
-        let err = match_image_descriptor(b"{}", "alpine:latest").unwrap_err();
+        let err = match_image_descriptor(b"{}", &alpine_latest_reference()).unwrap_err();
         assert!(
             matches!(err, ClientError::Json(_)),
             "非配列 JSON は ClientError::Json であること: {err:?}"
@@ -1763,11 +1772,11 @@ mod tests {
     fn match_image_descriptor_empty_or_empty_array_is_not_found() {
         // 空バイト列と空配列はイメージ無しとして ImageNotFound になること。
         assert!(matches!(
-            match_image_descriptor(b"", "alpine:latest"),
+            match_image_descriptor(b"", &alpine_latest_reference()),
             Err(ClientError::ImageNotFound(_))
         ));
         assert!(matches!(
-            match_image_descriptor(b"[]", "alpine:latest"),
+            match_image_descriptor(b"[]", &alpine_latest_reference()),
             Err(ClientError::ImageNotFound(_))
         ));
     }
@@ -1776,7 +1785,7 @@ mod tests {
     fn match_image_descriptor_finds_normalized_reference() {
         // 短縮参照 alpine:latest が正規化後の reference と一致し descriptor を返すこと。
         let json = br#"[{"reference":"docker.io/library/alpine:latest","descriptor":{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"sha256:dead","size":1}}]"#;
-        let desc = match_image_descriptor(json, "alpine:latest").expect("一致するはず");
+        let desc = match_image_descriptor(json, &alpine_latest_reference()).expect("一致するはず");
         assert!(
             desc.contains("sha256:dead"),
             "descriptor の digest が含まれること: {desc}"
@@ -1790,7 +1799,7 @@ mod tests {
             {"reference":"docker.io/library/alpine:latest"},
             {"reference":"docker.io/library/alpine:latest","descriptor":{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"sha256:later","size":1}}
         ]"#;
-        let err = match_image_descriptor(json, "alpine:latest").unwrap_err();
+        let err = match_image_descriptor(json, &alpine_latest_reference()).unwrap_err();
         match err {
             ClientError::Other(msg) => {
                 assert!(
@@ -1805,7 +1814,7 @@ mod tests {
     #[test]
     fn match_image_descriptor_rejects_non_utf8() {
         // 非 UTF-8 バイト列は Json になること。
-        let err = match_image_descriptor(&[0xff, 0xfe], "alpine:latest").unwrap_err();
+        let err = match_image_descriptor(&[0xff, 0xfe], &alpine_latest_reference()).unwrap_err();
         assert!(
             matches!(err, ClientError::Json(_)),
             "非 UTF-8 は ClientError::Json であること: {err:?}"

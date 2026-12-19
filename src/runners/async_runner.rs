@@ -9,6 +9,7 @@ use std::time::Duration;
 use crate::{
     ContainerAsync, ContainerRequest, Image,
     core::{
+        ImageReference,
         client::Client,
         containers::{async_container::ContainerLogSource, request::DEFAULT_STARTUP_TIMEOUT},
         error::{Result, WaitContainerError},
@@ -109,7 +110,7 @@ where
                 validate_kernel_path(path)?;
             }
 
-            let descriptor = container_req.descriptor();
+            let image_reference = container_req.image_reference();
 
             // platform を正規化する。許可外文字列は resolve / pull / create に渡さない。
             let (arch, _rosetta, resolve_platform) =
@@ -119,7 +120,7 @@ where
 
             // イメージの descriptor を解決 (amd64 強制 pull / ImageNotFound 時のみ再試行)。
             let desc_raw =
-                resolve_or_pull_macos(&client, &descriptor, arch, resolve_platform).await?;
+                resolve_or_pull_macos(&client, &image_reference, arch, resolve_platform).await?;
 
             // イメージ既定の CMD/ENTRYPOINT を OCI config から解決する。
             // 許可外の生文字列は渡さず、正規化後の resolve_platform のみを渡す。
@@ -287,11 +288,11 @@ where
                 container_req.networks(),
             )?;
 
-            let descriptor = container_req.descriptor();
+            let image_reference = container_req.image_reference();
 
             // イメージの descriptor を解決。未発見時はプルして再試行。
             let platform = container_req.platform();
-            resolve_or_pull_linux(&client, &descriptor, platform.as_deref()).await?;
+            resolve_or_pull_linux(&client, &image_reference, platform.as_deref()).await?;
 
             // コンテナ設定を構築。
             let config = build_container_config(&container_req);
@@ -408,26 +409,27 @@ where
 #[cfg(target_os = "macos")]
 async fn resolve_or_pull_macos(
     client: &crate::core::client::XpcClient,
-    descriptor: &str,
+    image: &ImageReference,
     arch: &str,
     resolve_platform: Option<&str>,
 ) -> Result<String> {
+    let descriptor = image.to_string();
     // amd64 指定時は既存参照があっても ociPlatform 付き pull を必ず行い、
     // arm64 のみ取得済みの multi-arch 参照で amd64 digest の content_get が
     // 失敗する経路を潰す。未指定時は従来どおり resolve 成功なら pull をスキップする。
     if resolve_platform == Some("linux/amd64") {
-        client.pull_image(descriptor, Some(arch)).await?;
-        return client.resolve_image_descriptor(descriptor).await;
+        client.pull_image(&descriptor, Some(arch)).await?;
+        return client.resolve_image_descriptor(image).await;
     }
 
-    match client.resolve_image_descriptor(descriptor).await {
+    match client.resolve_image_descriptor(image).await {
         Ok(d) => Ok(d),
         Err(crate::Error::Client(ClientError::ImageNotFound(_))) => {
             // arm64 明示時は ociPlatform を送り、未指定時はキーごと省略する。
             client
-                .pull_image(descriptor, resolve_platform.map(|_| arch))
+                .pull_image(&descriptor, resolve_platform.map(|_| arch))
                 .await?;
-            client.resolve_image_descriptor(descriptor).await
+            client.resolve_image_descriptor(image).await
         }
         Err(e) => Err(e),
     }
@@ -441,15 +443,16 @@ async fn resolve_or_pull_macos(
 #[cfg(target_os = "linux")]
 async fn resolve_or_pull_linux(
     client: &crate::core::client::DockerClient,
-    descriptor: &str,
+    image: &ImageReference,
     platform: Option<&str>,
 ) -> Result<()> {
-    match client.resolve_image_descriptor(descriptor).await {
+    let descriptor = image.to_string();
+    match client.resolve_image_descriptor(image).await {
         Ok(_) => Ok(()),
         Err(crate::Error::Client(ClientError::ImageNotFound(_))) => {
-            client.pull_image(descriptor, platform).await?;
+            client.pull_image(&descriptor, platform).await?;
             // pull 後の再 resolve の戻り値 (digest) は未使用のため破棄する。
-            client.resolve_image_descriptor(descriptor).await?;
+            client.resolve_image_descriptor(image).await?;
             Ok(())
         }
         Err(e) => Err(e),

@@ -255,16 +255,20 @@ impl DockerClient {
     /// pull は呼び出し側 (async_runner の `resolve_or_pull_linux`) が
     /// `ImageNotFound` のときだけ行う (macOS と同じ規則。この関数内の pull による
     /// 二重構造は廃止した)。
-    pub(crate) async fn resolve_image_descriptor(&self, descriptor: &str) -> Result<String> {
+    pub(crate) async fn resolve_image_descriptor(
+        &self,
+        descriptor: &ImageReference,
+    ) -> Result<String> {
         // tag@digest の指定では、タグとダイジェストの組ではなくダイジェストだけの
         // 参照 (name@digest) を先に照合する。0.29 でも Docker は digest で内容を選ぶ。
         let mut candidates = Vec::new();
-        if let Ok(reference) = descriptor.parse::<ImageReference>()
-            && let ImageSelection::TagAndDigest { digest, .. } = reference.selection()
+        if matches!(descriptor.selection(), ImageSelection::TagAndDigest { .. })
+            && let Some(digest_ref) = descriptor.digest_reference()
         {
-            candidates.push(format!("{}@{}", reference.name(), digest));
+            candidates.push(digest_ref);
         }
-        candidates.push(descriptor.to_string());
+        let descriptor_string = descriptor.to_string();
+        candidates.push(descriptor_string.clone());
         for candidate in &candidates {
             // path セグメントの `/` を生のまま埋め込むとルートが壊れる
             // (例: `ghcr.io/org/app:tag` → `/images/ghcr.io/org/...`)。
@@ -282,7 +286,7 @@ impl DockerClient {
                 }
             }
         }
-        Err(ClientError::ImageNotFound(descriptor.to_string()).into())
+        Err(ClientError::ImageNotFound(descriptor_string).into())
     }
 
     /// コンテナを作成する。

@@ -387,10 +387,6 @@ impl<I: Image> ContainerAsync<I> {
 
     /// コンテナに接続するためのホストを返す。
     pub async fn get_host(&self) -> Result<Host> {
-        // TESTCONTAINERS_HOST_OVERRIDE があればそれを返す (0.29 で追加)。
-        if let Some(host) = crate::core::env::host_override()? {
-            return Ok(host);
-        }
         // macOS / Linux ともホストは localhost。
         Ok(Host::parse("localhost"))
     }

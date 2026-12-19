@@ -109,8 +109,6 @@ impl Client {
     /// `Result` は Linux 側の `DockerClient::detect()?` 伝播と、OS 間でシグネチャを
     /// 揃えるため。
     pub fn detect() -> Result<Self> {
-        // 不正な TESTCONTAINERS_HOST_OVERRIDE はクライアント初期化で落とす (0.29 と同じ)。
-        let _ = crate::core::env::host_override()?;
         #[cfg(target_os = "macos")]
         {
             Ok(Self::MacOs(XpcClient))

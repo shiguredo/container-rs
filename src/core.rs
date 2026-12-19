@@ -29,10 +29,7 @@ pub use self::{
     },
     healthcheck::Healthcheck,
     host::Host,
-    image::{
-        ContainerState, ExecCommand, Image, ImageExt, ImageReference, ImageSelection,
-        ParseImageReferenceError,
-    },
+    image::{ContainerState, ExecCommand, Image, ImageExt, ImageReference, ImageSelection},
     mounts::{AccessMode, Mount, MountTmpfsOptions, MountType},
     network::{NetworkAttachment, NetworkConfigurationError},
     ports::{ContainerPort, IntoContainerPort, Ports},
