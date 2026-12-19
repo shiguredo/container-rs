@@ -1,7 +1,7 @@
 # Apple container 1.8.0 のリリースに追従する
 
 - Created: 2026-12-19
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-19
 - Branch: feature/update-follow-apple-container-1.8.0
 - Polished: {YYYY-MM-DD}
 
@@ -72,3 +72,19 @@ Apple container 1.8.0 (2026-12-15 リリース) がリリースされた。前�
 - 調査結果がドキュメントの実態と整合し、追記が必要な修正が特定されていること (未検出の場合はその旨)。
 - 公開ポートの大容量転送の既知の制約が 1.8.0 でも成立することが確認されていること。
 - Apple container 1.8.0 で全テストが成功すること。
+
+## 解決方法
+
+1.7.1..1.8.0 (33 commits / 84 ファイル) と containerization 0.54.0..0.60.1 (34 commits / 140 ファイル) の差分を精査した。
+
+- 本クレートが利用する XPC ルート (containerWait / containerStop / containerCopyIn / containerCopyOut / containerDelete / containerLogs / containerCreateProcess / containerStartProcess / containerCreate / containerBootstrap / containerList / volumeCreate / volumeInspect / imagePull / imageList / getDefaultKernel / contentGet) の引数・戻り値スキーマに変更は無い。
+- CLI の破壊的変更は確認できず、1.8.0 の新機能にも本クレートから追従すべきものは無い (上記「1.8.0 の新機能と追従要否」参照)。新規 issue は起票しない。
+- 互換性のためのコード修正は不要。README.md / docs/TESTCONTAINERS.md / skills/shiguredo-container/SKILL.md の最小要件 (Apple container 1.2.0 以上) と注記 (ネットワークエイリアスは 1.6.0 以上) は 1.8.0 でも正しいため変更しない。
+
+実測は macOS 27.3 / Apple container 1.8.0 (build: release) で行った。
+
+- `RUN_CONTAINER_TESTS=1 cargo test --all-features`: 373 テスト成功、0 失敗 (lib 256、macOS 統合テスト 96、その他 21。doctest 2 を含む。ホストネットワーク系は別途実測)。
+- `RUN_CONTAINER_TESTS=1 RUN_HOST_NETWORK_TESTS=1 cargo test --all-features --test nginx_http11 -- --nocapture --test-threads=1`: 2 テスト成功。published port の大容量レスポンス切断は 10 MiB 中 7,984,364 バイトで EOF となり、1.8.0 でも再現した。README.md / docs/TESTCONTAINERS.md の警告は維持する。
+- `RUN_CONTAINER_TESTS=1 RUN_HOST_NETWORK_TESTS=1 cargo test --all-features --test container_macos xpc_nginx_ -- --nocapture --test-threads=1`: 5 テスト成功。
+- 相対 symlink のカーネルパスを `with_kernel` に渡して alpine が起動することを確認した (1.8.0 の `Bundle.swift` の変更が効いている)。
+- `cargo clippy --all-targets --all-features -- -D warnings` と `cargo fmt --all -- --check` は成功した。
