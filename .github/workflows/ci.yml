@@ -106,8 +106,14 @@ jobs:
       - run: cargo test --all-features
 
   test-apple-container:
-    name: test-apple-container
+    name: test-apple-container (${{ matrix.apple_container_version }})
     needs: lint
+    strategy:
+      fail-fast: false
+      # 同一ランナーの Homebrew と Apple container の状態を切り替えるため直列実行する。
+      max-parallel: 1
+      matrix:
+        apple_container_version: ["1.6.0", "latest"]
     runs-on:
       group: Self
       labels: [self-hosted, macOS, ARM64, Apple-M2-Pro]
@@ -124,9 +130,62 @@ jobs:
         run: echo "PATH=$HOME/.cargo/bin:/opt/homebrew/bin:$PATH" >> $GITHUB_ENV
       # rust-toolchain.toml に固定した MSRV のツールチェーンを導入する
       - run: rustup show
-      # Apple container CLI を最新に更新する (macOS ランタイム要件は 1.2.0 以上)
-      - name: Update Apple container to latest
-        run: brew upgrade container
+      # 最小要件の 1.6.0 と最新版の両方でテストする。
+      # Homebrew core には最新版しか無いため、1.6.0 は bottle 定義を含む当時の
+      # formula をローカル tap に取得してインストールする。
+      - name: Install Apple container ${{ matrix.apple_container_version }}
+        env:
+          APPLE_CONTAINER_VERSION: ${{ matrix.apple_container_version }}
+        run: |
+          set -euo pipefail
+
+          if [ "$APPLE_CONTAINER_VERSION" = "latest" ]; then
+            latest_version="$(brew info --json=v2 container | python3 -c 'import json, sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])')"
+            current_version="$(container --version 2>/dev/null || true)"
+            if brew list --versions container >/dev/null 2>&1; then
+              case "$current_version" in
+                *"container CLI version ${latest_version} "*)
+                  echo "container ${latest_version} はインストール済みのため再インストールしない"
+                  exit 0
+                  ;;
+              esac
+            fi
+          fi
+
+          # バージョンを切り替える前にサービスを止め、既存の container を削除する。
+          # Autoremove で他の formula の依存が消えないようにする。
+          container system stop 2>/dev/null || true
+          if brew list --versions container >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --force --ignore-dependencies container
+          fi
+
+          if [ "$APPLE_CONTAINER_VERSION" = "latest" ]; then
+            HOMEBREW_NO_AUTOREMOVE=1 brew install container
+          else
+            tap="shiguredo/container-versions"
+            if ! brew tap | grep -Fx "$tap" > /dev/null; then
+              brew tap-new --no-git "$tap"
+            fi
+            tap_dir="$(brew --repository "$tap")"
+            mkdir -p "$tap_dir/Formula"
+            # 1.6.0 の formula (bottle 定義を含む revision を固定)。
+            curl -fsSL "https://raw.githubusercontent.com/Homebrew/homebrew-core/1142467dc4534d79bd328586ab518ff2292d94b6/Formula/c/container.rb" \
+              -o "$tap_dir/Formula/container.rb"
+            brew trust --formula "$tap/container"
+            HOMEBREW_NO_AUTOREMOVE=1 brew install "$tap/container"
+          fi
+
+          container --version
+          if [ "$APPLE_CONTAINER_VERSION" != "latest" ]; then
+            current_version="$(container --version)"
+            case "$current_version" in
+              *"container CLI version ${APPLE_CONTAINER_VERSION} "*) ;;
+              *)
+                echo "unexpected container version: ${current_version}" >&2
+                exit 1
+                ;;
+            esac
+          fi
       # Apple container コマンドと apiserver が利用可能か確認する。
       # apiserver が未起動なら container system start で起動してから再確認する。
       - name: Check Apple container availability
@@ -162,6 +221,18 @@ jobs:
       - run: cargo test --all-features
         env:
           RUN_CONTAINER_TESTS: "1"
+      # 1.6.0 のジョブが終わったあともランナーを最新版に戻しておく。
+      - name: Restore Apple container to latest
+        if: ${{ always() && matrix.apple_container_version != 'latest' }}
+        run: |
+          set -euo pipefail
+          container system stop 2>/dev/null || true
+          if brew list --versions container >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --force --ignore-dependencies container
+          fi
+          brew untap shiguredo/container-versions 2>/dev/null || true
+          HOMEBREW_NO_AUTOREMOVE=1 brew install container
+          container system status || container system start
 
   slack_notify:
     needs: [lint, test-linux-docker, test-linux-podman, test-apple-container]

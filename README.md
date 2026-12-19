@@ -40,7 +40,7 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 
 | OS | ランタイム | 備考 |
 |:--|:--|:--|
-| macOS 26 (Apple Silicon) | `container` (`brew install container`) | macOS 26・Apple container 1.2.0 以上必須 |
+| macOS 26 (Apple Silicon) | `container` (`brew install container`) | macOS 26・Apple container 1.6.0 以上必須 |
 | Linux | Docker Engine または Podman (Docker Engine API 互換) | Podman は Docker 互換 API を起動しておくこと |
 
 Linux では Docker と Podman の Unix ドメインソケットを自動検出します。Podman を使う場合の起動方法、接続先の指定、注意点は [docs/PODMAN.md](docs/PODMAN.md) を参照してください。

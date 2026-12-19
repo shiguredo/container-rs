@@ -314,7 +314,7 @@ impl<I: Image> ContainerRequest<I> {
         self.ssh
     }
 
-    /// OCI `maskedPaths` (Apple container 1.2.0 以上) を返す。
+    /// OCI `maskedPaths` を返す。
     ///
     /// `None` はランタイム既定セット、`Some(vec![])` は既定の無効化、
     /// 明示リストは既定を完全に上書きする。
@@ -322,7 +322,7 @@ impl<I: Image> ContainerRequest<I> {
         self.masked_paths.as_ref()
     }
 
-    /// OCI `readonlyPaths` (Apple container 1.2.0 以上) を返す。
+    /// OCI `readonlyPaths` を返す。
     ///
     /// `None` はランタイム既定、`Some(vec![])` は既定の無効化、
     /// 明示リストは既定を完全に上書きする。

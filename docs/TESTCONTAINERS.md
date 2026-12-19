@@ -56,7 +56,7 @@ XPC route 一覧 (`Sources/Services/ContainerAPIService/Client/XPC+.swift`, `XPC
 - `configuration.mounts: [Filesystem]`
 - `configuration.publishedPorts: [PublishPort]` — `hostAddress`, `hostPort`, `containerPort`, `proto` (`tcp` | `udp`)
 - `configuration.publishedSockets, labels, sysctls, networks, dns, rosetta, initProcess, platform, resources, runtimeHandler, virtualization, ssh, readOnly, useInit, capAdd, capDrop, shmSize, maskedPaths, readonlyPaths, stopSignal, creationDate`
-- `configuration.networks[].options` — `hostname`, `mtu`, `aliases?` (Apple container 1.6.0 以上)
+- `configuration.networks[].options` — `hostname`, `mtu`, `aliases?`
 - `status: RuntimeStatus` — `unknown` | `stopped` | `running` | `stopping`
 - `networks: [Attachment]` — `network, hostname, ipv4Address (CIDRv4), ipv4Gateway, ipv6Address? (CIDRv6), macAddress?, mtu?, variant?`
 - `startedDate: Date?`
@@ -65,19 +65,19 @@ XPC route 一覧 (`Sources/Services/ContainerAPIService/Client/XPC+.swift`, `XPC
 
 `containerLogs` レスポンス: `logs: [FileHandle]` (stdin/stdout/stderr の FD)。
 
-### Apple container 1.2.0 前提とコンテナ ID の制約
+### Apple container 1.6.0 前提とコンテナ ID の制約
 
-- macOS ランタイムは Apple container **1.2.0 以上**を前提とする (1.2.0 で追加された `maskedPaths` / `readonlyPaths` や ID 検証の強化に対応するため)
+- macOS ランタイムは Apple container **1.6.0 以上**を前提とする (1.2.0 で追加された `maskedPaths` / `readonlyPaths` や ID 検証の強化に加え、ネットワークエイリアスが使える最初のバージョンが 1.6.0 のため)
+- CI では Apple container 1.6.0 と latest の 2 バージョンで macOS のテストを実行する
 - コンテナ ID (`with_container_name` の値、未指定時は自動生成 `c-{pid}-{nanos}-{count}`) は Apple container 1.2.0 の `nameValid` と同じ制約を持つ: 先頭は英数字・実質 2 文字以上・63 文字以下・文字種は英数字 / `_` / `.` / `-`
 - 制約を満たさない名前は macOS の `AsyncRunner::start` が pull / resolve より前に明示エラーを返す (create 直前ではなく fail-fast する)
 
-### ネットワークエイリアス (Apple container 1.6.0 以上)
+### ネットワークエイリアス
 
 - `with_network_alias` / `with_network_aliases` は `containerCreate` の `networks[0].options.aliases` に反映される。`with_network` の有無にかかわらず使える (既定ネットワークでも可)。
 - 完全修飾名 (`api.example.test`) または先頭 `.` のサブツリー名 (`.example.test`) のみ指定できる。先頭の `.` を除いて `.` を含まない名前は start 時に明示エラーになる。1 アタッチメントあたり最大 32 個。サブツリー名の base は同じコンテナの hostname か完全修飾エイリアスが所有していること。
 - エイリアスはホスト側のコンテナ DNS サーバー (`127.0.0.1:2053`) で解決される。コンテナ内のリゾルバはネットワークのゲートウェイを使うため、同じネットワーク上の別コンテナからは解決されない。
 - ホストのリゾルバ (`getent` / アプリ) から解決するには、そのドメインを macOS のリゾルバに登録する (`container system dns create <domain>`、要 sudo)。登録しなくても `127.0.0.1:2053` への直接クエリでは解決できる。
-- Apple container 1.2.0〜1.5.0 は `aliases` を未知キーとして無視するため、エイリアスは解決されない。
 
 ## Docker Engine API (Linux) の現状
 
@@ -177,12 +177,12 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `with_tag(self, tag)` | あり | 対応 | 対応 | 内容選択をタグで置き換える。`tag@digest` はタグとダイジェストの組として解釈し、`with_tag` / `with_digest` / `with_tag_and_digest` は最後の呼び出しが勝つ |
 | `with_digest(self, digest)` | あり | 対応 | 対応 | 内容選択をダイジェストで置き換える。以前のタグは消える |
 | `with_tag_and_digest(self, tag, digest)` | あり | 対応 | 対応 | 内容選択をタグとダイジェストの組で置き換える。作成時は内容を選ぶ `name@digest` の参照を使う (Apple container は `name:tag@digest` の参照を見つけられないため) |
-| `with_container_name(self, name)` | あり | 対応 | 対応 | 設定値がコンテナ ID になる。macOS は Apple container 1.2.0 の `nameValid` 相当の制約で検証し、違反は start 時に明示エラー (制約の詳細は上記「Apple container 1.2.0 前提とコンテナ ID の制約」参照) |
+| `with_container_name(self, name)` | あり | 対応 | 対応 | 設定値がコンテナ ID になる。macOS は Apple container 1.2.0 の `nameValid` 相当の制約で検証し、違反は start 時に明示エラー (制約の詳細は上記「Apple container 1.6.0 前提とコンテナ ID の制約」参照) |
 | `with_platform(self, platform)` | あり | 対応 | 対応 | macOS: XPC `rosetta`・`ociPlatform`・`platform.architecture` に反映 / Docker: pull / create の `platform` クエリパラメータに反映 |
 | `with_network(self, network)` | あり | 対応 | 対応 | `impl Into<NetworkAttachment>` を受け取り、添付を 1 つに置き換える (名前・`(名前, エイリアス一覧)` のタプル・`NetworkAttachment`)。macOS は XPC `networks[0]` に反映 / Docker: 先頭は `NetworkMode` + `NetworkingConfig.EndpointsConfig` に反映。ネットワークの自動作成は行わない (利用者が事前に作成する) |
 | `with_networks(self, networks)` | あり | 対応 | 対応 | 添付一覧を置き換える。同名はエイリアスをマージする。macOS は XPC `networks` 配列 / Docker: 1 つ目を create 時に指定し、2 つ目以降を `POST /networks/{id}/connect` で接続する |
 | `add_network(self, network)` | あり | 対応 | 対応 | 添付を 1 つ追加する。同名の添付があればエイリアスをマージする |
-| `with_network_alias(self, alias)` | なし | shiguredo 拡張 | 対応 | 最初のネットワーク添付にエイリアスを追加する (未指定時は `default` の添付を作る)。macOS: XPC `containerCreate` の `networks[*].options.aliases` に反映 (Apple container 1.6.0 以上。完全修飾名または先頭 `.` のサブツリー名のみ、1 アタッチメントあたり最大 32 個。サブツリー名の base は hostname か完全修飾エイリアスが所有すること)。1.2.0〜1.5.0 では未知キーとして無視される / Docker: `NetworkingConfig.EndpointsConfig.<network>.Aliases` に反映。user-defined network のみ有効で、`default` / `bridge` / `host` / `none` に付けると start 時に明示エラー。ネットワークごとの指定は `with_network((name, aliases))` か `NetworkAttachment` を使う |
+| `with_network_alias(self, alias)` | なし | shiguredo 拡張 | 対応 | 最初のネットワーク添付にエイリアスを追加する (未指定時は `default` の添付を作る)。macOS: XPC `containerCreate` の `networks[*].options.aliases` に反映 (完全修飾名または先頭 `.` のサブツリー名のみ、1 アタッチメントあたり最大 32 個。サブツリー名の base は hostname か完全修飾エイリアスが所有すること) / Docker: `NetworkingConfig.EndpointsConfig.<network>.Aliases` に反映。user-defined network のみ有効で、`default` / `bridge` / `host` / `none` に付けると start 時に明示エラー。ネットワークごとの指定は `with_network((name, aliases))` か `NetworkAttachment` を使う |
 | `with_network_aliases(self, aliases)` | なし | shiguredo 拡張 | 対応 | 同上。複数件をまとめて追加する。重複は無視する |
 | `with_label(self, k, v)` | あり | 対応 | 対応 |  |
 | `with_labels(self, labels)` | あり | 対応 | 対応 |  |
@@ -215,8 +215,8 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `with_open_stdin(self, open)` | あり | 対応 | 対応 | XPC `initProcess.terminal` に反映 / Docker: Config.OpenStdin に反映 |
 | `with_init(self)` | なし | shiguredo 拡張 | 対応 | XPC `useInit` に反映 / Docker: HostConfig.Init として create JSON に反映 |
 | `with_ssh(self)` | なし | shiguredo 拡張 | 未実装 | XPC `ssh` に反映 / Docker: start 時に明示エラー (設定構築に未配線) |
-| `with_masked_paths(self, paths)` | なし | shiguredo 拡張 | 未実装 | macOS: XPC `ContainerCfg.maskedPaths` に反映 (Apple container 1.2.0 以上)。空リストは既定マスクの無効化、明示リストは既定を上書き / Docker: start 時に明示エラー (設定構築に未配線) |
-| `with_readonly_paths(self, paths)` | なし | shiguredo 拡張 | 未実装 | macOS: XPC `ContainerCfg.readonlyPaths` に反映 (Apple container 1.2.0 以上)。個別パスの読み取り専用化であり `with_readonly_rootfs` とは別物 / Docker: start 時に明示エラー (設定構築に未配線) |
+| `with_masked_paths(self, paths)` | なし | shiguredo 拡張 | 未実装 | macOS: XPC `ContainerCfg.maskedPaths` に反映。空リストは既定マスクの無効化、明示リストは既定を上書き / Docker: start 時に明示エラー (設定構築に未配線) |
+| `with_readonly_paths(self, paths)` | なし | shiguredo 拡張 | 未実装 | macOS: XPC `ContainerCfg.readonlyPaths` に反映。個別パスの読み取り専用化であり `with_readonly_rootfs` とは別物 / Docker: start 時に明示エラー (設定構築に未配線) |
 | `with_kernel(self, kernel_path)` | なし | shiguredo 拡張 | 未実装 | macOS: `containerCreate` の `kernel` (containerization の `Kernel` JSON) の `path` に file URL として反映。`with_kernel` 未指定時だけ `getDefaultKernel` を呼ぶ。パスは絶対パスかつ UTF-8 の実ファイル必須 (違反時は pull 前に `ClientError::Configuration`) / Docker: start 時に明示エラー (ホストとカーネルを共有するためコンテナ単位で指定できない) |
 
 ### 2.1 `NetworkAttachment` (`core::NetworkAttachment` / crate root `NetworkAttachment`)
@@ -914,10 +914,10 @@ Apple container の XPC には対応 route が無いが、本家 API 互換の�
 
 - `ImageExt::with_init` — Apple: XPC `useInit` に反映。Docker: create JSON の HostConfig.Init として反映
 - `ImageExt::with_ssh` — Apple: XPC `ssh` に反映。Docker: start 時に明示エラー (設定構築に未配線)
-- `ImageExt::with_masked_paths` — Apple: XPC `ContainerCfg.maskedPaths` に反映 (Apple container 1.2.0 以上)。Docker: start 時に明示エラー (設定構築に未配線)
-- `ImageExt::with_readonly_paths` — Apple: XPC `ContainerCfg.readonlyPaths` に反映 (Apple container 1.2.0 以上)。Docker: start 時に明示エラー (設定構築に未配線)
+- `ImageExt::with_masked_paths` — Apple: XPC `ContainerCfg.maskedPaths` に反映。Docker: start 時に明示エラー (設定構築に未配線)
+- `ImageExt::with_readonly_paths` — Apple: XPC `ContainerCfg.readonlyPaths` に反映。Docker: start 時に明示エラー (設定構築に未配線)
 - `ImageExt::with_kernel` — Apple: `containerCreate` の `kernel` (containerization の `Kernel` JSON) の `path` に file URL として反映。Docker: start 時に明示エラー (ホストとカーネルを共有するためコンテナ単位で指定できない)
-- `ImageExt::with_network_alias` / `with_network_aliases` — 最初のネットワーク添付にエイリアスを追加する (未指定時は `default` 添付を作る)。ネットワークごとのエイリアスは 0.29 の `NetworkAttachment` で指定する。Apple: `containerCreate` の `networks[*].options.aliases` に反映 (Apple container 1.6.0 以上、完全修飾名のみ・1 アタッチメントあたり最大 32 個)。Docker: `NetworkingConfig.EndpointsConfig.<network>.Aliases` / `connect` の `EndpointConfig.Aliases` に反映 (user-defined network のみ)
+- `ImageExt::with_network_alias` / `with_network_aliases` — 最初のネットワーク添付にエイリアスを追加する (未指定時は `default` 添付を作る)。ネットワークごとのエイリアスは 0.29 の `NetworkAttachment` で指定する。Apple: `containerCreate` の `networks[*].options.aliases` に反映 (完全修飾名のみ・1 アタッチメントあたり最大 32 個)。Docker: `NetworkingConfig.EndpointsConfig.<network>.Aliases` / `connect` の `EndpointConfig.Aliases` に反映 (user-defined network のみ)
 - `ContainerAsync::container_state` — Apple: XPC `containerState` を返す。Docker: 配線済み
 - `ContainerAsync::rm_blocking` — Apple: `remove_blocking` を直接呼び出し (deadlock しない)。Docker: 対応
 - `Container::container_state` — Apple: 対応 (ContainerAsync に委譲)。Docker: 配線済み

@@ -21,6 +21,8 @@
   - @voluntas
 - [CHANGE] `CopyDataSource::Data` の型を `Cow<'static, [u8]>` に変更する
   - @voluntas
+- [CHANGE] macOS ランタイム要件を Apple container 1.6.0 以上に引き上げる
+  - @voluntas
 - [ADD] `ImageExt::with_digest` / `with_tag_and_digest`、`ContainerRequest::image_reference` / `configure_image`、`GenericImage::new_with_selection` / `From<ImageReference>` を追加する
   - @voluntas
 - [ADD] `ImageExt::with_networks` / `add_network` と `ContainerRequest::networks` を追加する
@@ -42,6 +44,8 @@
 
 ### misc
 
+- [UPDATE] CI で Apple container 1.6.0 と latest の 2 バージョンを検証する
+  - @voluntas
 - [UPDATE] CI で Linux ランタイムとして Podman を使うテストを実行する
   - @voluntas
 - [UPDATE] モジュール定義を `mod.rs` から `<module>.rs` 形式に統一する

@@ -38,7 +38,7 @@
 //!
 //! # プラットフォーム差
 //!
-//! - macOS: Apple Container の XPC 経由でコンテナを管理する。pause / unpause は未対応。
+//! - macOS: Apple container 1.6.0 以上が必要。XPC 経由でコンテナを管理する。pause / unpause は未対応。
 //! - Linux: Docker Engine API 経由でコンテナを管理する。`with_ssh` / `with_masked_paths` /
 //!   `with_readonly_paths` / `with_kernel` は未対応 (start 時に明示エラー)。
 //!

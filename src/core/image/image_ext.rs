@@ -79,9 +79,8 @@ pub trait ImageExt<I: Image> {
     fn add_network(self, network: impl Into<NetworkAttachment>) -> ContainerRequest<I>;
     /// コンテナにネットワークエイリアスを 1 件追加する (shiguredo 拡張)。
     ///
-    /// Apple container 1.6.0 以上では `containerCreate` の
-    /// `networks[0].options.aliases` に反映され、同じネットワーク上の別名として
-    /// ホスト側 DNS サーバー (`127.0.0.1:2053`) から解決できる。Docker Engine API では
+    /// `containerCreate` の `networks[0].options.aliases` に反映され、同じネットワーク上の
+    /// 別名としてホスト側 DNS サーバー (`127.0.0.1:2053`) から解決できる。Docker Engine API では
     /// `NetworkingConfig.EndpointsConfig.<network>.Aliases` に反映され、同じ
     /// user-defined network 上の別コンテナから解決できる。
     ///
@@ -97,7 +96,6 @@ pub trait ImageExt<I: Image> {
     ///   (`.example.test`) を指定する。サブツリー名の base は同じコンテナの hostname
     ///   または完全修飾のエイリアスが所有している必要がある。先頭の `.` を除いて `.` を
     ///   含まない名前は start 時に明示エラーになる。1 アタッチメントあたり最大 32 個。
-    ///   Apple container 1.6.0 以上が必要で、1.2.0〜1.5.0 では未知キーとして無視される。
     ///   エイリアスはホスト側のコンテナ DNS サーバー (`127.0.0.1:2053`) で解決される。
     ///   コンテナ内のリゾルバはネットワークのゲートウェイを使うため、同じネットワーク上の
     ///   別コンテナからは解決されない。ホストのリゾルバから解決するには、そのドメインを
@@ -254,7 +252,7 @@ pub trait ImageExt<I: Image> {
     /// SSH 転送を有効にする (shiguredo 拡張)。
     fn with_ssh(self) -> ContainerRequest<I>;
 
-    /// OCI `maskedPaths` を設定する (shiguredo 拡張、Apple container 1.2.0 以上)。
+    /// OCI `maskedPaths` を設定する (shiguredo 拡張)。
     ///
     /// 未指定 (`None`) はランタイム既定セット、空リストは既定の無効化、
     /// 明示リストは既定を完全に上書きする。複数回呼び出しは上書きされる。
@@ -266,7 +264,7 @@ pub trait ImageExt<I: Image> {
         paths: impl IntoIterator<Item = impl Into<String>>,
     ) -> ContainerRequest<I>;
 
-    /// OCI `readonlyPaths` を設定する (shiguredo 拡張、Apple container 1.2.0 以上)。
+    /// OCI `readonlyPaths` を設定する (shiguredo 拡張)。
     ///
     /// 指定したパスを読み取り専用にする。OCI の個別パス読み取り専用化であり、
     /// ルート FS 全体の `with_readonly_rootfs` や `Mount` の `AccessMode::ReadOnly` とは別物。
