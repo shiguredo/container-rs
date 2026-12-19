@@ -1,7 +1,7 @@
 # testcontainers-rs 0.29.2 のリリースに追従する
 
 - Created: 2026-12-19
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-19
 - Branch: feature/update-testcontainers-0.29
 - Polished: {YYYY-MM-DD}
 
@@ -55,3 +55,23 @@ testcontainers-rs 0.29.0 (2026-12-12)、0.29.1 (同日)、0.29.2 (同日) がリ
 - `exec_after_start_async`、`CopyDataSource` の `Cow` 化、既定ラベルが実装されていること。
 - docs/TESTCONTAINERS.md、CHANGES.md、README、skills が 0.29.2 の実装と整合していること。
 - `cargo fmt` / `cargo clippy` / `cargo test --all-features` が成功すること。
+
+## 解決方法
+
+testcontainers-rs 0.29.2 への追従として、次の API と挙動を実装した。
+
+- Image selection: `ImageSelection` / `ImageReference` / `ParseImageReferenceError` を追加し、`Image::tag()` を `Image::image_selection()` に置き換えた。`ImageExt::with_digest` / `with_tag_and_digest` を追加し、`with_tag` は `tag@digest` を解釈する。`ContainerRequest::image_reference()` / `configure_image()`、`GenericImage::new_with_selection` / `From<ImageReference>` を追加した。`ImageReference` の FromStr は `container_image_dist_ref` で Docker の参照構文とダイジェストを検証する。
+- Network: `NetworkAttachment` / `NetworkConfigurationError` を追加し、`ImageExt::with_network` を `impl Into<NetworkAttachment>` に変更した。`with_networks` / `add_network` / `ContainerRequest::networks()` を追加し、複数ネットワーク添付とネットワーク単位のエイリアスを macOS (XPC `networks` 配列) と Linux (作成時 `NetworkMode` + `NetworkingConfig`、追加分は `POST /networks/{id}/connect`) で対応した。既存の `with_network_alias` / `with_network_aliases` は最初の添付へのエイリアス追加として維持した。ネットワークの自動作成・削除は行わない (既存の制約のまま。issues/0131 で対応する)。
+- endpoint: `Ports::bindings()`、`ContainerState::ports()` / `endpoint()`、`ContainerAsync::get_endpoint` / `Container::get_endpoint`、`EndpointError` を追加し、ホストを名前解決して address family の合う公開バインディングを選ぶようにした。XPC の `publishedPorts` と Docker の `NetworkSettings.Ports` の HostAddress / HostIp からバインディングを記録する。
+- その他: `Image::exec_after_start_async` を追加してランナーと再起動経路で呼ぶようにした。`CopyDataSource::Data` を `Cow<'static, [u8]>` にして String / &'static str / &'static [u8] / &'static [u8; N] / &Path の From を追加した。既定ラベル `org.testcontainers=true` / `org.testcontainers.managed-by=testcontainers` を追加した。`TESTCONTAINERS_HOST_OVERRIDE` を実装し、不正値は `ClientError::Configuration` にした。`ClientError::NetworkConfiguration` / `ConnectNetwork` を追加した。
+- 単体テスト (ImageSelection / ImageReference / ContainerRequest / NetworkAttachment / endpoint 解決 / host override / exec フック / ポートバインディング) と、macOS 統合テスト (複数ネットワーク添付、digest 指定起動、既定ラベル、get_endpoint、静的 copy ソース) を追加した。Linux 統合テスト (複数ネットワーク添付・digest 指定起動) も追加した。
+
+ドキュメントは docs/TESTCONTAINERS.md を 0.29.2 基準に更新し、追従範囲・新 API の表・サマリ件数 (対応 330 / 部分対応 18 / なし 65 / shiguredo 拡張 28 / 未実装 (XPC 制約) 4 / 合計 445) を更新した。CHANGES.md と skills/shiguredo-container/SKILL.md も更新した。
+
+検証:
+
+- `RUN_CONTAINER_TESTS=1 cargo test --all-features` (macOS 27.3 / Apple container 1.8.0): 404 テスト成功、0 失敗 (lib 283、macOS 統合テスト 99、その他 22)。
+- `RUN_CONTAINER_TESTS=1 RUN_HOST_NETWORK_TESTS=1 cargo test --all-features --test nginx_http11 -- --nocapture --test-threads=1`: 3 テスト成功 (追加した get_endpoint の実接続テストを含む)。
+- `RUN_CONTAINER_TESTS=1 RUN_HOST_NETWORK_TESTS=1 cargo test --all-features --test container_macos xpc_nginx_ -- --nocapture --test-threads=1`: 5 テスト成功。
+- `cargo clippy --all-targets --all-features -- -D warnings` と `cargo clippy --target x86_64-unknown-linux-gnu --all-targets --all-features -- -D warnings`、`cargo fmt --all -- --check`、`prek run --all-files` が成功した。
+- Linux 実機の統合テスト (Docker / Podman) はこの環境では実行していない。x86_64-unknown-linux-gnu ターゲットのコンパイルと clippy は成功しており、追加した Linux 統合テストは CI で実行される。
