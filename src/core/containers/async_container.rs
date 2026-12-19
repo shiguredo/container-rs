@@ -957,11 +957,6 @@ impl<I: Image> ContainerAsync<I> {
     /// 超過時は best-effort であり成否の `Result` も返さないため、確実な完了保証と
     /// 成否が必要ならこのメソッドを使うこと。
     ///
-    /// # `keep` ゲートとの非対称
-    ///
-    /// このメソッドは `TESTCONTAINERS_COMMAND=keep` でも削除する。`keep` ゲートは
-    /// `Drop` の削除のみを抑止する仕様であり、明示 `rm` には効かない。
-    ///
     /// 削除は常に `force=true` で行われるため実行中でもそのまま削除でき、バックエンドが
     /// 404 を返した場合 (既に削除済み) は冪等成功として扱う。
     pub async fn rm(mut self) -> Result<()> {
@@ -996,11 +991,6 @@ impl<I: Image> ContainerAsync<I> {
     /// - `Drop` は `DROP_REMOVE_TIMEOUT` (5 秒) 内で完了を待つが、超過時は best-effort
     ///   であり成否の `Result` も返さない。確実な完了保証と成否が必要ならこのメソッド
     ///   または `rm()` を使うこと
-    ///
-    /// # `keep` ゲートとの非対称
-    ///
-    /// このメソッドは `TESTCONTAINERS_COMMAND=keep` でも削除する。`keep` ゲートは
-    /// `Drop` の削除のみを抑止する仕様であり、明示 `rm` / `rm_blocking` には効かない。
     ///
     /// 削除は常に `force=true` で行われるため実行中でもそのまま削除でき、バックエンドが
     /// 404 を返した場合 (既に削除済み) は冪等成功として扱う。
@@ -1593,8 +1583,6 @@ const DROP_REMOVE_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// いずれの経路でも失敗は `tracing::error` にのみ記録され、呼び出し側には届かない。
 /// 完了を待ちたい、または成否を `Result` で扱いたい場合は明示 `rm().await` を使うこと。
-/// `TESTCONTAINERS_COMMAND=keep` のときは Drop は削除しない (明示 `rm` は `keep` でも
-/// 削除する。ゲートは非対称)。
 impl<I: Image> Drop for ContainerAsync<I> {
     fn drop(&mut self) {
         // 共通の前置き: ログ配信を停止する (macOS: 停止フラグ、Linux: shutdown)。
@@ -1643,12 +1631,6 @@ impl<I: Image> Drop for ContainerAsync<I> {
         }
 
         if self.dropped {
-            return;
-        }
-        if !matches!(
-            crate::core::env::command(),
-            crate::core::env::Command::Remove
-        ) {
             return;
         }
 

@@ -23,6 +23,8 @@
   - @voluntas
 - [CHANGE] macOS ランタイム要件を Apple container 1.6.0 以上に引き上げる
   - @voluntas
+- [CHANGE] testcontainers 由来の環境変数によるコンテナの自動削除抑止機能を削除する
+  - @voluntas
 - [ADD] `ImageExt::with_digest` / `with_tag_and_digest`、`ContainerRequest::image_reference` / `configure_image`、`GenericImage::new_with_selection` / `From<ImageReference>` を追加する
   - @voluntas
 - [ADD] `ImageExt::with_networks` / `add_network` と `ContainerRequest::networks` を追加する

@@ -163,11 +163,8 @@ where
 
             // watchdog: create 直後に登録し、bootstrap / start / copy 途中の
             // クラッシュでも孤立コンテナを掃除できるようにする。
-            // TESTCONTAINERS_COMMAND=keep 指定時はコンテナを残す意図なので登録しない。
             #[cfg(feature = "watchdog")]
-            if !matches!(crate::core::env::command(), crate::core::env::Command::Keep) {
-                crate::watchdog::register(&id);
-            }
+            crate::watchdog::register(&id);
 
             // containerBootstrap
             if let Err(e) = client.bootstrap_container(&id).await {
@@ -253,7 +250,7 @@ where
             );
 
             // extra_hosts は ready 共通化の外 (呼び出し前) に残す。
-            // 失敗時も Keep ゲート付き明示 rm でロールバックする。
+            // 失敗時も明示 rm でロールバックする。
             if let Err(e) = apply_extra_hosts(&container, &hosts).await {
                 return cleanup_on_ready_failure(container, e).await;
             }
@@ -313,7 +310,7 @@ where
 
             // with_copy_to のファイルを投入する。
             // 起動前投入契約のため、create 後・start 前に実行する。
-            // 失敗時は Keep-gated 明示 rm でロールバックする (未 start)。
+            // 失敗時は明示 rm でロールバックする (未 start)。
             if let Err(e) = copy_to_sources_linux(&client, &id, &container_req).await {
                 rollback_remove(&id, client.remove(&id, true)).await;
                 return Err(e);
@@ -462,7 +459,7 @@ async fn resolve_or_pull_linux(
 /// 構築後の ready シーケンスを実行する。
 ///
 /// `exec_before_ready` → `timeout` + `block_until_ready` → `exec_after_start`。
-/// 失敗時は Keep ゲート付きで明示 `rm` してから Err を返す。
+/// 失敗時は明示 `rm` してから Err を返す。
 async fn run_ready_sequence<I: Image>(
     container: ContainerAsync<I>,
     startup_timeout: Duration,
@@ -508,19 +505,14 @@ async fn run_ready_sequence<I: Image>(
     Ok(container)
 }
 
-/// ready シーケンス失敗時の Keep ゲート付き明示 `rm`。
+/// ready シーケンス失敗時の明示 `rm`。
 async fn cleanup_on_ready_failure<I: Image>(
     container: ContainerAsync<I>,
     error: crate::Error,
 ) -> Result<ContainerAsync<I>> {
-    // Keep 指定時は Drop のガードと同じく削除しない (失敗したコンテナを残して調査する)。
     // rm(self) は所有権を消費するため、ログ用に ID を先に確保する。
     let id = container.id().to_string();
-    if matches!(
-        crate::core::env::command(),
-        crate::core::env::Command::Remove
-    ) && let Err(re) = container.rm().await
-    {
+    if let Err(re) = container.rm().await {
         tracing::error!("failed to remove container {id} after startup failure: {re}");
     }
     Err(error)
@@ -606,15 +598,8 @@ fn log_fd_required_error(cause: &crate::Error) -> crate::Error {
     ))
 }
 
-/// Keep ゲート付きロールバック。Remove コマンド時のみ force 削除を試みる。
-/// 削除失敗時は warn ログを出し、呼び出し元の元エラーを隠蔽しない。
+/// ロールバック。force 削除を試み、失敗時は warn ログを出して呼び出し元の元エラーを隠蔽しない。
 async fn rollback_remove(id: &str, remove_future: impl std::future::Future<Output = Result<()>>) {
-    if !matches!(
-        crate::core::env::command(),
-        crate::core::env::Command::Remove
-    ) {
-        return;
-    }
     if let Err(rm_err) = remove_future.await {
         tracing::warn!("failed to remove container {id} during rollback: {rm_err}");
     }
@@ -640,7 +625,7 @@ fn linux_log_stream_required<I: Image>(
 /// Linux のログストリーム (`?follow=true`) を起動し、LogConsumer 配信タスクを spawn する。
 ///
 /// 起動成功時は `ContainerLogSource::DockerStream` と再 start 用の consumer Arc を返す。
-/// 接続・送信の失敗時は `log_required` なら Keep ゲート付き明示 rm でロールバックして
+/// 接続・送信の失敗時は `log_required` なら明示 rm でロールバックして
 /// `Err` を返し、それ以外は warn して `ContainerLogSource::None` にフォールバックする。
 #[cfg(target_os = "linux")]
 async fn start_linux_log_stream(
