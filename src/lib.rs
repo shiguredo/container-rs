@@ -43,6 +43,10 @@
 //!   `with_readonly_paths` / `with_kernel` は未対応 (start 時に明示エラー)。
 //!
 //! 対応範囲の詳細は `docs/TESTCONTAINERS.md` と README の WARNING を参照すること。
+//!
+//! # 環境変数
+//!
+//! - `SHIGUREDO_CONTAINER_COMMAND`: `keep` を設定すると Drop 時にコンテナを削除しない (デバッグ用)。
 
 #![warn(missing_docs)]
 

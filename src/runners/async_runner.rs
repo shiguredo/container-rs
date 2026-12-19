@@ -163,8 +163,11 @@ where
 
             // watchdog: create 直後に登録し、bootstrap / start / copy 途中の
             // クラッシュでも孤立コンテナを掃除できるようにする。
+            // SHIGUREDO_CONTAINER_COMMAND=keep 指定時はコンテナを残す意図なので登録しない。
             #[cfg(feature = "watchdog")]
-            crate::watchdog::register(&id);
+            if !crate::core::env::keep() {
+                crate::watchdog::register(&id);
+            }
 
             // containerBootstrap
             if let Err(e) = client.bootstrap_container(&id).await {
@@ -506,13 +509,18 @@ async fn run_ready_sequence<I: Image>(
 }
 
 /// ready シーケンス失敗時の明示 `rm`。
+///
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` のときは削除しない。
 async fn cleanup_on_ready_failure<I: Image>(
     container: ContainerAsync<I>,
     error: crate::Error,
 ) -> Result<ContainerAsync<I>> {
+    // SHIGUREDO_CONTAINER_COMMAND=keep 指定時は Drop のガードと同じく削除しない (失敗したコンテナを残して調査する)。
     // rm(self) は所有権を消費するため、ログ用に ID を先に確保する。
     let id = container.id().to_string();
-    if let Err(re) = container.rm().await {
+    if !crate::core::env::keep()
+        && let Err(re) = container.rm().await
+    {
         tracing::error!("failed to remove container {id} after startup failure: {re}");
     }
     Err(error)
@@ -599,7 +607,12 @@ fn log_fd_required_error(cause: &crate::Error) -> crate::Error {
 }
 
 /// ロールバック。force 削除を試み、失敗時は warn ログを出して呼び出し元の元エラーを隠蔽しない。
+///
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` のときは削除しない。
 async fn rollback_remove(id: &str, remove_future: impl std::future::Future<Output = Result<()>>) {
+    if crate::core::env::keep() {
+        return;
+    }
     if let Err(rm_err) = remove_future.await {
         tracing::warn!("failed to remove container {id} during rollback: {rm_err}");
     }

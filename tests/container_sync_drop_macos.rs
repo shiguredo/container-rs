@@ -232,6 +232,71 @@ fn sync_host_gateway_removes_container() {
     );
 }
 
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` 指定時は構築後エラーでもコンテナが残ること。
+///
+/// env はプロセスグローバルのため、親が subprocess で子テストを起動する。
+#[test]
+fn keep_on_startup_failure_preserves_container() {
+    if helpers::skip_if_ci() {
+        return;
+    }
+    let _guard = lock();
+
+    let name = format!("drop-removal-keep-{}", std::process::id());
+    cleanup_container(&name);
+
+    let exe = std::env::current_exe().expect("テスト実行ファイルのパス取得に失敗した");
+    let status = std::process::Command::new(exe)
+        .args(["--exact", "keep_on_startup_failure_victim", "--nocapture"])
+        .env("SHIGUREDO_CONTAINER_COMMAND", "keep")
+        .env("DROP_REMOVAL_KEEP_NAME", &name)
+        .env("RUN_CONTAINER_TESTS", "1")
+        .env("DROP_REMOVAL_KEEP_VICTIM", "1")
+        .status()
+        .expect("自動削除抑止の検証用の子プロセス起動に失敗した");
+
+    let listed = container_id_listed(&name);
+    cleanup_container(&name);
+    assert!(status.success(), "子テストが成功すること: {status}");
+    assert!(
+        listed,
+        "子テスト終了時点で SHIGUREDO_CONTAINER_COMMAND=keep によりコンテナが残っていたこと: {name}"
+    );
+}
+
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` 指定時の構築後エラーでコンテナが残ることを検証する子テスト。
+///
+/// 親テストが `SHIGUREDO_CONTAINER_COMMAND=keep` と固定名を渡して起動する。
+#[test]
+fn keep_on_startup_failure_victim() {
+    if std::env::var_os("DROP_REMOVAL_KEEP_VICTIM").is_none() {
+        return;
+    }
+    let name = std::env::var("DROP_REMOVAL_KEEP_NAME")
+        .expect("親テストが DROP_REMOVAL_KEEP_NAME を渡すこと");
+
+    let result = GenericImage::new("alpine", "latest")
+        .with_container_name(&name)
+        .with_copy_to(
+            "/data/nonexistent.txt",
+            std::path::PathBuf::from("/nonexistent/path/that/does/not/exist.txt"),
+        )
+        .with_cmd(["sleep", "30"])
+        .start();
+
+    match result {
+        Err(_) => {
+            // コピー元のファイルが存在しないため構築後エラーになること。
+        }
+        Ok(_) => panic!("存在しないコピー元で必ずエラーになること"),
+    }
+
+    assert!(
+        container_id_listed(&name),
+        "SHIGUREDO_CONTAINER_COMMAND=keep では構築後エラーでもコンテナが残ること: {name}"
+    );
+}
+
 /// 構築前失敗 (copy_to のホスト側ファイル欠落) の確定トリガ用パス。
 ///
 /// 存在しない絶対パスを返し、create / bootstrap / start_process は成功したうえで
@@ -279,5 +344,138 @@ fn early_rollback_copy_failure_removes_container() {
     assert!(
         !listed,
         "構築前ロールバック後にコンテナが残っていないこと: {name}"
+    );
+}
+
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` 指定時は構築前失敗でもコンテナが残ること。
+///
+/// env はプロセスグローバルのため、親が subprocess で子テストを起動する。
+#[test]
+fn keep_on_early_rollback_preserves_container() {
+    if helpers::skip_if_ci() {
+        return;
+    }
+    let _guard = lock();
+
+    let name = format!("early-rollback-keep-{}", std::process::id());
+    cleanup_container(&name);
+
+    let exe = std::env::current_exe().expect("テスト実行ファイルのパス取得に失敗した");
+    let status = std::process::Command::new(exe)
+        .args(["--exact", "keep_on_early_rollback_victim", "--nocapture"])
+        .env("SHIGUREDO_CONTAINER_COMMAND", "keep")
+        .env("EARLY_ROLLBACK_KEEP_NAME", &name)
+        .env("RUN_CONTAINER_TESTS", "1")
+        .env("EARLY_ROLLBACK_KEEP_VICTIM", "1")
+        .status()
+        .expect("自動削除抑止の構築前ロールバック検証用の子プロセス起動に失敗した");
+
+    let listed = container_id_listed(&name);
+    cleanup_container(&name);
+    assert!(status.success(), "子テストが成功すること: {status}");
+    assert!(
+        listed,
+        "子テスト終了時点で SHIGUREDO_CONTAINER_COMMAND=keep によりコンテナが残っていたこと: {name}"
+    );
+}
+
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` 指定時の構築前失敗でコンテナが残ることを検証する子テスト。
+///
+/// 親テストが `SHIGUREDO_CONTAINER_COMMAND=keep` と固定名を渡して起動する。
+#[test]
+fn keep_on_early_rollback_victim() {
+    if std::env::var_os("EARLY_ROLLBACK_KEEP_VICTIM").is_none() {
+        return;
+    }
+    let name = std::env::var("EARLY_ROLLBACK_KEEP_NAME")
+        .expect("親テストが EARLY_ROLLBACK_KEEP_NAME を渡すこと");
+
+    let missing = missing_copy_source_path();
+    assert!(
+        !missing.exists(),
+        "コピー元は存在しないパスであること: {}",
+        missing.display()
+    );
+
+    let result = GenericImage::new("alpine", "latest")
+        .with_container_name(&name)
+        .with_copy_to("/data/missing.txt", missing)
+        .with_cmd(["sleep", "30"])
+        .start();
+
+    assert!(
+        result.is_err(),
+        "存在しないホスト側ファイルへの copy_to は Err になること"
+    );
+
+    assert!(
+        container_id_listed(&name),
+        "SHIGUREDO_CONTAINER_COMMAND=keep では構築前失敗でもコンテナが残ること: {name}"
+    );
+}
+
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` でも明示的な `rm()` ではコンテナが削除されること。
+///
+/// env はプロセスグローバルのため、親が subprocess で子テストを起動する。
+#[test]
+fn keep_does_not_block_explicit_rm() {
+    if helpers::skip_if_ci() {
+        return;
+    }
+    let _guard = lock();
+
+    let name = format!("drop-removal-keep-rm-{}", std::process::id());
+    cleanup_container(&name);
+
+    let exe = std::env::current_exe().expect("テスト実行ファイルのパス取得に失敗した");
+    let status = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "keep_does_not_block_explicit_rm_victim",
+            "--nocapture",
+        ])
+        .env("SHIGUREDO_CONTAINER_COMMAND", "keep")
+        .env("KEEP_EXPLICIT_RM_NAME", &name)
+        .env("RUN_CONTAINER_TESTS", "1")
+        .env("KEEP_EXPLICIT_RM_VICTIM", "1")
+        .status()
+        .expect("明示 rm 検証用の子プロセス起動に失敗した");
+
+    let listed = container_id_listed(&name);
+    cleanup_container(&name);
+    assert!(status.success(), "子テストが成功すること: {status}");
+    assert!(
+        !listed,
+        "SHIGUREDO_CONTAINER_COMMAND=keep でも明示的な rm の後にコンテナが残っていないこと: {name}"
+    );
+}
+
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` のとき、明示的な `rm()` でコンテナが削除されることを検証する子テスト。
+///
+/// 親テストが `SHIGUREDO_CONTAINER_COMMAND=keep` と固定名を渡して起動する。
+#[test]
+fn keep_does_not_block_explicit_rm_victim() {
+    if std::env::var_os("KEEP_EXPLICIT_RM_VICTIM").is_none() {
+        return;
+    }
+    let name = std::env::var("KEEP_EXPLICIT_RM_NAME")
+        .expect("親テストが KEEP_EXPLICIT_RM_NAME を渡すこと");
+
+    let container = GenericImage::new("alpine", "latest")
+        .with_container_name(&name)
+        .with_cmd(["sleep", "30"])
+        .start()
+        .expect("コンテナの起動に失敗した");
+
+    assert!(
+        container_id_listed(&name),
+        "起動直後はコンテナが存在すること: {name}"
+    );
+
+    container.rm().expect("明示的な削除に失敗した");
+
+    assert!(
+        !container_id_listed(&name),
+        "SHIGUREDO_CONTAINER_COMMAND=keep でも明示的な rm で削除されること: {name}"
     );
 }
