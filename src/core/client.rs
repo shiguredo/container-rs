@@ -1,6 +1,7 @@
 //! コンテナランタイムクライアント。
 //!
-//! macOS では Apple Container XPC、Ubuntu では Docker Engine API を使う。
+//! macOS では Apple Container XPC、Ubuntu では Docker Engine API 互換の
+//! Unix ドメインソケット (Docker / Podman) を使う。
 //! このモジュールは OS ごとのクライアントを統合し、呼び出し側は特定のランタイムを意識しない。
 
 #[cfg(target_os = "linux")]
@@ -35,6 +36,8 @@ use crate::core::error::Result;
 use crate::core::healthcheck::Healthcheck;
 #[cfg(target_os = "linux")]
 use crate::core::mounts::Mount;
+#[cfg(target_os = "linux")]
+use crate::core::network::NetworkAttachment;
 use crate::core::ports::Ports;
 
 /// コンテナの状態 snapshot。`XpcClient::container_state` / `DockerClient::container_state` の結果。
@@ -83,7 +86,7 @@ pub(crate) struct ContainerConfig {
     pub readonly_rootfs: bool,
     pub hostname: Option<String>,
     pub open_stdin: Option<bool>,
-    pub network: Option<String>,
+    pub networks: Vec<NetworkAttachment>,
     pub platform: Option<String>,
     pub extra_hosts: Vec<String>,
 }
@@ -100,8 +103,11 @@ pub(crate) enum Client {
 impl Client {
     /// 実行中の OS に応じたクライアントを返す。
     ///
-    /// 現状は macOS / Linux とも常に `Ok` を返す（Linux の `DockerClient::detect` も常に `Ok`）。
-    /// `Result` は Linux 側の `DockerClient::detect()?` 伝播と、OS 間でシグネチャを揃えるため。
+    /// macOS は常に `Ok` を返す。Linux は `DOCKER_HOST` の形式が未対応の場合のみ
+    /// `ClientError::Configuration` を返す。ランタイムのソケットが存在しない場合も
+    /// クライアント生成自体は成功し、最初の API 呼び出しで I/O エラーになる。
+    /// `Result` は Linux 側の `DockerClient::detect()?` 伝播と、OS 間でシグネチャを
+    /// 揃えるため。
     pub fn detect() -> Result<Self> {
         #[cfg(target_os = "macos")]
         {

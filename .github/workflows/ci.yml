@@ -43,8 +43,8 @@ jobs:
     steps:
       - name: Checkout sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install 1.93.0 --profile minimal
-      - run: cargo +1.93.0 check --all-features
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - run: cargo +1.95.0 check --all-features
 
   # Linux 側 (target_os = "linux" の分岐) は self-hosted (macOS) ではコンパイルされないため、
   # ビルドと単体・統合テストをここで確認する。
@@ -69,9 +69,51 @@ jobs:
           done
       - run: cargo test --all-features
 
-  test-apple-container:
-    name: test-apple-container
+  # Linux ランタイムとして Podman でも動くことを検証する。
+  # テストの一部は補助的に docker CLI を使うため、docker CLI の接続先も
+  # DOCKER_HOST で Podman の Docker 互換 API に向ける。
+  test-linux-podman:
+    name: test-linux-podman
     needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # rust-toolchain.toml に固定した MSRV のツールチェーンを導入する
+      - run: rustup show
+      # Podman の Docker 互換 API を rootful で起動する。ランナーには Podman が
+      # プリインストールされているため、追加のインストールは行わない。
+      # `/run/podman` は root 専用 (0700) で作成され、ソケットも root 所有のため、
+      # テストを実行する runner ユーザーが接続できるようディレクトリとソケットの
+      # パーミッションを緩める (使い捨ての CI 環境に限る)。
+      - name: Start Podman API service
+        run: |
+          podman --version
+          sudo systemctl enable --now podman.socket
+          sudo chmod 755 /run/podman
+          sudo chmod 666 /run/podman/podman.sock
+          ls -ld /run/podman /run/podman/podman.sock
+          echo "DOCKER_HOST=unix:///run/podman/podman.sock" >> "$GITHUB_ENV"
+          DOCKER_HOST=unix:///run/podman/podman.sock docker version
+      # テストが並列で一斉に pull すると Docker Hub の匿名 pull 上限 (429) に達するため、
+      # 未キャッシュのイメージだけ事前に pull しておく
+      - name: Pull test images
+        run: |
+          for image in alpine:latest; do
+            sudo podman image inspect "$image" > /dev/null 2>&1 || sudo podman pull "$image"
+          done
+      - run: cargo test --all-features
+
+  test-apple-container:
+    name: test-apple-container (${{ matrix.apple_container_version }})
+    needs: lint
+    strategy:
+      fail-fast: false
+      # 同一ランナーの Homebrew と Apple container の状態を切り替えるため直列実行する。
+      max-parallel: 1
+      matrix:
+        apple_container_version: ["1.6.0", "latest"]
     runs-on:
       group: Self
       labels: [self-hosted, macOS, ARM64, Apple-M2-Pro]
@@ -88,9 +130,62 @@ jobs:
         run: echo "PATH=$HOME/.cargo/bin:/opt/homebrew/bin:$PATH" >> $GITHUB_ENV
       # rust-toolchain.toml に固定した MSRV のツールチェーンを導入する
       - run: rustup show
-      # Apple container CLI を最新に更新する (macOS ランタイム要件は 1.2.0 以上)
-      - name: Update Apple container to latest
-        run: brew upgrade container
+      # 最小要件の 1.6.0 と最新版の両方でテストする。
+      # Homebrew core には最新版しか無いため、1.6.0 は bottle 定義を含む当時の
+      # formula をローカル tap に取得してインストールする。
+      - name: Install Apple container ${{ matrix.apple_container_version }}
+        env:
+          APPLE_CONTAINER_VERSION: ${{ matrix.apple_container_version }}
+        run: |
+          set -euo pipefail
+
+          if [ "$APPLE_CONTAINER_VERSION" = "latest" ]; then
+            latest_version="$(brew info --json=v2 container | python3 -c 'import json, sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])')"
+            current_version="$(container --version 2>/dev/null || true)"
+            if brew list --versions container >/dev/null 2>&1; then
+              case "$current_version" in
+                *"container CLI version ${latest_version} "*)
+                  echo "container ${latest_version} はインストール済みのため再インストールしない"
+                  exit 0
+                  ;;
+              esac
+            fi
+          fi
+
+          # バージョンを切り替える前にサービスを止め、既存の container を削除する。
+          # Autoremove で他の formula の依存が消えないようにする。
+          container system stop 2>/dev/null || true
+          if brew list --versions container >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --force --ignore-dependencies container
+          fi
+
+          if [ "$APPLE_CONTAINER_VERSION" = "latest" ]; then
+            HOMEBREW_NO_AUTOREMOVE=1 brew install container
+          else
+            tap="shiguredo/container-versions"
+            if ! brew tap | grep -Fx "$tap" > /dev/null; then
+              brew tap-new --no-git "$tap"
+            fi
+            tap_dir="$(brew --repository "$tap")"
+            mkdir -p "$tap_dir/Formula"
+            # 1.6.0 の formula (bottle 定義を含む revision を固定)。
+            curl -fsSL "https://raw.githubusercontent.com/Homebrew/homebrew-core/1142467dc4534d79bd328586ab518ff2292d94b6/Formula/c/container.rb" \
+              -o "$tap_dir/Formula/container.rb"
+            brew trust --formula "$tap/container"
+            HOMEBREW_NO_AUTOREMOVE=1 brew install "$tap/container"
+          fi
+
+          container --version
+          if [ "$APPLE_CONTAINER_VERSION" != "latest" ]; then
+            current_version="$(container --version)"
+            case "$current_version" in
+              *"container CLI version ${APPLE_CONTAINER_VERSION} "*) ;;
+              *)
+                echo "unexpected container version: ${current_version}" >&2
+                exit 1
+                ;;
+            esac
+          fi
       # Apple container コマンドと apiserver が利用可能か確認する。
       # apiserver が未起動なら container system start で起動してから再確認する。
       - name: Check Apple container availability
@@ -126,9 +221,21 @@ jobs:
       - run: cargo test --all-features
         env:
           RUN_CONTAINER_TESTS: "1"
+      # 1.6.0 のジョブが終わったあともランナーを最新版に戻しておく。
+      - name: Restore Apple container to latest
+        if: ${{ always() && matrix.apple_container_version != 'latest' }}
+        run: |
+          set -euo pipefail
+          container system stop 2>/dev/null || true
+          if brew list --versions container >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTOREMOVE=1 brew uninstall --force --ignore-dependencies container
+          fi
+          brew untap shiguredo/container-versions 2>/dev/null || true
+          HOMEBREW_NO_AUTOREMOVE=1 brew install container
+          container system status || container system start
 
   slack_notify:
-    needs: [lint, test-linux-docker, test-apple-container]
+    needs: [lint, test-linux-docker, test-linux-podman, test-apple-container]
     timeout-minutes: 5
     runs-on: ubuntu-slim
     if: ${{ always() }}

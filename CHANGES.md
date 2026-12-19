@@ -11,6 +11,48 @@
 
 ## develop
 
+## 2026.2.0
+
+**リリース日**: 2026-12-19
+
+- [CHANGE] 最小 Rust バージョン (MSRV) を 1.95 に引き上げる
+  - @voluntas
+- [CHANGE] `Image` トレイトの `tag()` を `image_selection()` に置き換え、`ImageSelection` / `ImageReference` によるタグ・ダイジェスト・タグとダイジェストの組の選択に対応する
+  - @voluntas
+- [CHANGE] `ImageExt::with_network` の引数を `impl Into<NetworkAttachment>` に変更し、複数ネットワーク添付とネットワーク単位のエイリアスに対応する
+  - @voluntas
+- [CHANGE] `ContainerRequest::network()` の戻り値を `Option<&str>` に変更する
+  - @voluntas
+- [CHANGE] `CopyDataSource::Data` の型を `Cow<'static, [u8]>` に変更する
+  - @voluntas
+- [CHANGE] macOS ランタイム要件を Apple container 1.6.0 以上に引き上げる
+  - @voluntas
+- [CHANGE] コンテナの自動削除を抑止する環境変数を `SHIGUREDO_CONTAINER_COMMAND=keep` に変更する
+  - @voluntas
+- [ADD] `ImageExt::with_digest` / `with_tag_and_digest`、`ContainerRequest::image_reference` / `configure_image`、`GenericImage::new_with_selection` / `From<ImageReference>` を追加する
+  - @voluntas
+- [ADD] `ImageExt::with_networks` / `add_network` と `ContainerRequest::networks` を追加する
+  - @voluntas
+- [ADD] `ContainerState::ports` / `endpoint`、`ContainerAsync::get_endpoint` / `Container::get_endpoint`、`Ports::bindings`、`EndpointError` を追加し、ホストの address family に一致する公開アドレスを解決できるようにする
+  - @voluntas
+- [ADD] `Image::exec_after_start_async` フックを追加する
+  - @voluntas
+- [ADD] macOS で `with_kernel` によりコンテナ単位でカスタムカーネルを指定できるようにする
+  - @voluntas
+- [ADD] `with_network_alias` / `with_network_aliases` でコンテナのネットワークエイリアスを指定できるようにする
+  - @voluntas
+- [ADD] Linux で Docker に加えて Podman の Docker 互換 API に接続できるようにする
+  - @voluntas
+
+### misc
+
+- [UPDATE] CI で Apple container 1.6.0 と latest の 2 バージョンを検証する
+  - @voluntas
+- [UPDATE] CI で Linux ランタイムとして Podman を使うテストを実行する
+  - @voluntas
+- [UPDATE] モジュール定義を `mod.rs` から `<module>.rs` 形式に統一する
+  - @voluntas
+
 ## 2026.1.1
 
 **リリース日**: 2026-10-07

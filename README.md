@@ -18,42 +18,84 @@ Please read <https://github.com/shiguredo/oss> before use.
 
 ## 概要
 
-Apple の [container](https://github.com/apple/container) 対応をメインとする Rust 用テストコンテナライブラリです。
+Apple の [container](https://github.com/apple/container) を利用した、Rust 向けのテストコンテナライブラリです。
 
-- **macOS**: container の XPC API を叩く実装を自前で持ちます。Docker Desktop は不要です。本ライブラリのメイン対象です。対応範囲は [testcontainers-rs / Apple Container / Docker Engine API の比較](docs/TESTCONTAINERS.md) を参照してください。
-- **Linux**: Docker Engine API を利用します。
+- **macOS**: Apple container を直接操作します。Docker Desktop は不要です。本ライブラリのメイン対象です
+- **Linux**: Docker Engine API を利用します。Docker と Podman に対応しています
+
+対応範囲の詳細は [testcontainers-rs / Apple Container / Docker Engine API の比較](docs/TESTCONTAINERS.md) を参照してください。
 
 > [!WARNING]
-> Linux ではライフサイクル (start / exec / stop / rm / Drop) に加えログ関連 (stdout / stderr / ログ待機 / LogConsumer) とファイルコピー (`copy_file_from` / `with_copy_to`) とヘルスチェック待機 (`with_health_check` / `WaitFor::healthcheck`) と exec の stdout / stderr / env 取得と bridge IP 取得も動くが、`with_ssh` / `with_masked_paths` / `with_readonly_paths` とネットワークの自動作成・自動削除などは未対応のままである。ログ 1-shot 取得・`copy_file_from` は 64 MiB 上限で、超過時はエラーを返す (切り詰めない)。対応範囲は [testcontainers-rs / Apple Container / Docker Engine API の比較](docs/TESTCONTAINERS.md) を参照してください。
+> Linux では一部の機能が未対応です。SSH 転送、マスクするパスの指定、読み取り専用パスの指定、カーネルの指定、ネットワークの自動作成と削除は使えません。また、ログの取得とファイルの取得には 64 MiB の上限があります。対応範囲は [testcontainers-rs / Apple Container / Docker Engine API の比較](docs/TESTCONTAINERS.md) を参照してください。
 >
-> `with_copy_to` の起動前投入は Linux のみ。macOS は start 後コピーのため、初期プロセスが起動時に読むファイルには利用側の起動待ち等が別途必要になり得る。macOS で起動前にファイルを見せたい場合は `with_mount(Mount::bind_mount(host_path, container_path))` を使うこと (host_path は絶対パスかつ実ファイル / 実ディレクトリ必須)。Linux の `with_copy_to` はターゲットパスに `..` / 終端 `.` / `//` を含めると明示エラーになる。
+> コンテナを起動する前にファイルをコピーできるのは Linux だけです。macOS ではコンテナの起動後にコピーします。起動時にファイルを読み込ませたい場合は、ホストのディレクトリをマウントしてください。
+>
+> macOS で公開ポートを使うと、大きな応答が途中で切れることがあります。詳しくは「注意点」を参照してください。
 
 ## モチベーション
 
-[testcontainers-rs](https://github.com/testcontainers/testcontainers-rs) はコンテナを利用したテストを簡単に書ける素晴らしいライブラリです。ただ、testcontainers は [Docker](https://www.docker.com/) 社が開発しており、同社の製品ではない Apple の [container](https://github.com/apple/container) に対応する可能性は低いと考えています。そこで、Apple の container を利用したテスト向けのコンテナライブラリとして本ライブラリを開発しています。
+[testcontainers-rs](https://github.com/testcontainers/testcontainers-rs) は、コンテナを使ったテストを書きやすくするライブラリです。ただし Docker を前提としており、Apple の container は利用できません。そこで、Apple container を利用したテストを書きやすくするために、このライブラリを開発しています。
 
-公開 API は、利用者の学習コストを減らすためできるだけ testcontainers-rs に寄せています。ただし、完全な互換は目指しません。
-
-また、本ライブラリは依存クレートをできるだけ少なくする方針で実装しています。
+testcontainers-rs を使っていた方が気軽に移行できるよう、公開 API は testcontainers-rs を参考にしています。完全な互換は目指しません。また、依存するクレートはできるだけ少なくしています。
 
 ## 要件
 
-| OS | ランタイム | 備考 |
+| OS | 必要なもの | 備考 |
 |:--|:--|:--|
-| macOS 26 (Apple Silicon) | `container` (`brew install container`) | macOS 26・Apple container 1.2.0 以上必須 |
-| Linux | Docker Engine (Docker Engine API 互換) | Podman 等 API 互換ランタイムも可 |
+| macOS 26 (Apple Silicon) | `container` (`brew install container`) | Apple container 1.6.0 以上が必要。事前に `container system start` を実行する |
+| Linux | Docker Engine または Podman | Podman は Docker 互換 API を起動しておくこと |
+
+macOS では Apple container のサービスを起動しておいてください。Linux では Docker と Podman のソケットを自動で探します。Podman の詳しい使い方は [docs/PODMAN.md](docs/PODMAN.md) を参照してください。
 
 ## インストール
 
 ```toml
 [dependencies]
-shiguredo_container = { version = "2026.1", features = ["blocking", "http_wait_plain"] }
-tokio = { version = "1.53", features = ["full"] }
+shiguredo_container = { version = "2026.2", features = ["blocking", "http_wait_plain"] }
+tokio = { version = "1.54", features = ["full"] }
 ```
 
-## クイックスタート
+## はじめかた
 
-`GenericImage` を `AsyncRunner::start` で起動し、`ContainerAsync` を取得します。nginx を `WaitFor::http` で待ち、公開ポートへ素の HTTP/1.1 で GET する例です。
+alpine コンテナを起動し、コンテナの中でコマンドを実行して、最後に削除するテストです。
+
+```rust
+use shiguredo_container::{AsyncRunner, ExecCommand, GenericImage, ImageExt};
+
+#[tokio::test]
+async fn test_with_alpine() {
+    // alpine コンテナを起動する
+    let container = GenericImage::new("alpine", "latest")
+        .with_cmd(["sleep", "30"])
+        .start()
+        .await
+        .expect("コンテナの起動に失敗しました");
+
+    // コンテナの中でコマンドを実行する
+    let mut result = container
+        .exec(ExecCommand::new(["echo", "hello"]))
+        .await
+        .expect("コマンドの実行に失敗しました");
+    assert_eq!(
+        result
+            .exit_code()
+            .await
+            .expect("終了コードの取得に失敗しました"),
+        Some(0)
+    );
+
+    // コンテナを停止して削除する
+    container
+        .stop()
+        .await
+        .expect("コンテナの停止に失敗しました");
+    container.rm().await.expect("コンテナの削除に失敗しました");
+}
+```
+
+### HTTP の応答を待つ
+
+`http_wait_plain` feature を有効にすると、HTTP サーバーが応答するまで待ってからテストを進められます。
 
 ```rust
 use std::time::Duration;
@@ -62,10 +104,10 @@ use shiguredo_container::{
     AsyncRunner, GenericImage, ImageExt, WaitFor,
     core::{IntoContainerPort, wait::HttpWaitStrategy},
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn test_with_nginx() {
+    // nginx コンテナを起動し、HTTP の応答が返るまで待つ
     let container = GenericImage::new("nginx", "latest")
         .with_exposed_port(80.tcp())
         .with_wait_for(WaitFor::http(
@@ -76,87 +118,53 @@ async fn test_with_nginx() {
         .with_startup_timeout(Duration::from_secs(120))
         .start()
         .await
-        .expect("failed to start nginx");
+        .expect("コンテナの起動に失敗しました");
 
+    // 公開されているホスト側のポートを取得する
     let host_port = container
         .get_host_port_ipv4(80.tcp())
         .await
-        .expect("failed to resolve published host port");
+        .expect("ホスト側ポートの取得に失敗しました");
+    println!("nginx に http://127.0.0.1:{host_port}/ で接続できます");
 
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", host_port))
+    // コンテナを停止して削除する
+    container
+        .stop()
         .await
-        .expect("failed to connect");
-    stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-        .await
-        .expect("failed to write request");
-    let mut body = Vec::new();
-    stream
-        .read_to_end(&mut body)
-        .await
-        .expect("failed to read response");
-    let text = String::from_utf8_lossy(&body);
-    assert!(text.starts_with("HTTP/1.1 200"));
-    assert!(text.to_ascii_lowercase().contains("nginx"));
-
-    container.stop().await.expect("failed to stop");
-    container.rm().await.expect("failed to remove");
+        .expect("コンテナの停止に失敗しました");
+    container.rm().await.expect("コンテナの削除に失敗しました");
 }
 ```
 
-macOS では `container system start` 済みであること、および Local Network Privacy でコンテナへの接続が許可されていることが必要です。
+macOS では、コンテナへの接続を Local Network Privacy で許可しておく必要があります。
 
-> [!WARNING]
-> macOS の published port 経由の転送では、サーバー → クライアント方向の大容量レスポンスが遅い消費者 (読み込みが遅いクライアント) に対して途中で切断され得ます。切断は TCP の RST ではなくきれいな EOF (FIN) として観測されるため、クライアントが不完全なレスポンスを正常な EOF として受信してしまうことに注意してください。大容量レスポンスを扱う場合は、published port ではなくコンテナ IP 直結 (`ContainerAsync::get_bridge_ip_address` で取得した IP へ直接接続) を使うことを推奨します。直結も Local Network Privacy 未許可の環境では接続がブロックされ得ます。詳細は [docs/TESTCONTAINERS.md](docs/TESTCONTAINERS.md) を参照してください。
+### 同期 API
 
-### ブロッキング API
-
-`blocking` feature を有効にすると `SyncRunner` が使えます。`#[tokio::test]` ではなく通常の `#[test]` で書けます。
+`blocking` feature を有効にすると、非同期処理を使わずに書けます。通常のテスト関数で使ってください。
 
 ```rust
-use shiguredo_container::{
-    GenericImage, ImageExt, SyncRunner, WaitFor,
-};
+use shiguredo_container::{GenericImage, ImageExt, SyncRunner};
 
 #[test]
-fn test_with_nginx_blocking() {
-    let container = GenericImage::new("nginx", "latest")
-        .with_wait_for(WaitFor::message_on_either_std("start worker processes"))
-        .with_startup_timeout(std::time::Duration::from_secs(180))
+fn test_with_alpine_blocking() {
+    // alpine コンテナを起動する
+    let container = GenericImage::new("alpine", "latest")
+        .with_cmd(["sleep", "30"])
         .start()
-        .expect("failed to start nginx");
+        .expect("コンテナの起動に失敗しました");
 
-    let id = container.id().to_string();
-    println!("nginx container id: {id}");
-
-    container.stop().expect("failed to stop");
-    container.rm().expect("failed to remove");
+    // コンテナを停止して削除する
+    container.stop().expect("コンテナの停止に失敗しました");
+    container.rm().expect("コンテナの削除に失敗しました");
 }
 ```
 
-#### 制約
+## 注意点
 
-`blocking` feature 使用時、`LogConsumer` コールバック内や既存の tokio ランタイムコンテキスト内から `SyncRunner::start` などの同期 API を呼び出すと、共有 Runtime への再入によって deadlock します。ライブラリ側は再入を検出して即座にエラーにしますが、コールバック内での同期 API 呼び出しは避けてください。なお、共有 Runtime のコンテキスト内から `tokio::task::spawn_blocking` したスレッド上でも再入検出は発動します (実際には凍結しませんが、安全側に倒します)。
-
-同期ログリーダー (`Container::stdout` / `stderr`) も同様の再入対象です。`LogConsumer` コールバック内で取得した同期ログリーダーは、読み取り時点でエラーになります (ランタイム凍結の防止)。コールバック外で取得したリーダーをコールバック内で読むケースはエラーにならない点に注意してください。
-
-### コンテナの掃除契約
-
-- 既定 (`TESTCONTAINERS_COMMAND` 未設定または `remove`) では `ContainerAsync` / `Container` の Drop 時にコンテナを削除する。削除経路は Drop が Runtime 内か外かで異なる
-  - Runtime 内 Drop (`Handle::try_current()` が `Ok`): 削除を専用 std スレッドで実行し、5 秒 (`DROP_REMOVE_TIMEOUT`) を上限に完了を待つ。timeout 内に完了すれば `drop` 復帰時点で削除は終わっている。超過時は best-effort (削除スレッドは裏で走り続けるが、`drop` 直後にプロセスが終了すると中断され得る)
-  - Runtime 外 Drop: 呼び出しスレッドで削除試行が終わるまで待つ (成功は保証しない。失敗は `tracing::error` に記録するのみで呼び出し側には届かない)
-- 削除の完了待ち、または成否の `Result` が必要なら明示 `rm()` を使う (async は `rm().await`、sync は `rm()`)。同期コンテキスト (Runtime 内の Drop ガードや `spawn_blocking` 内) から削除完了を待ちたい場合は `rm_blocking()` を使う (`block_on` を使わないため Runtime 内から呼んでも deadlock しない)。明示 `rm()` / `rm_blocking()` は `TESTCONTAINERS_COMMAND=keep` でも削除する (Drop の `keep` ゲートとは非対称)
-- `TESTCONTAINERS_COMMAND=keep` のときは Drop で削除しない (調査用に残す)
-- `stop()` は LogConsumer 配信を止める。明示的な `rm()` を呼ばなくても Drop で削除される (`keep` 除く)
-- 共有 Runtime のワーカースレッド上から最後の同期 `Container` を drop するとハングし得る既知の限界がある。LogConsumer コールバック内での `Container` drop は避けること
-
-## サンプル
-
-同じ流れの統合テストです。
-
-```bash
-RUN_HOST_NETWORK_TESTS=1 cargo test --test nginx_http11 --features http_wait_plain -- --nocapture
-```
+- **macOS の接続許可**: コンテナに接続するには、macOS の Local Network Privacy で許可が必要です。許可されない場合、公開ポートやコンテナの IP アドレスへの接続が失敗します
+- **公開ポートの大きな応答**: macOS で公開ポートを使うと、大きな応答が途中で切れることがあります。大きなデータを受け取る場合は、コンテナの IP アドレスへ直接接続してください
+- **コンテナの自動削除**: テストが終わると、コンテナは自動的に削除されます。すぐに削除したい場合や削除結果を確認したい場合は、コードの中で明示的に削除してください。調査のためにコンテナを残したい場合は、`SHIGUREDO_CONTAINER_COMMAND=keep` を設定してください
+- **同期 API**: `blocking` feature の同期 API は、非同期のテストの中やコールバックの中から呼ばないでください。処理が止まったり、エラーになったりします
 
 ## ライセンス
 

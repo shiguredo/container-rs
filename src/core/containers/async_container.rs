@@ -1,5 +1,5 @@
 //! `ContainerAsync` — 実行中コンテナのハンドル。
-//! 元の 0.27 の `core::containers::async_container` と同一シグネチャ。
+//! 元の 0.29 の `core::containers::async_container` と同一シグネチャ。
 //!
 //! macOS (XPC) では内部で `XpcClient` を使い、Apple Container の XPC API を叩く。
 
@@ -70,10 +70,20 @@ pub struct ContainerAsync<I: Image> {
     /// バックグラウンド wait スレッドが `containerWait` (macOS) /
     /// `POST /containers/{id}/wait` (Linux) を待ち、終了時に値が入る。
     /// 世代番号で再 start 後の旧スレッド書き込みを破棄する。
+    ///
+    /// 書き込みは wait スレッド、読み出しは API 呼び出し側という一方向の共有で、
+    /// ロック保持は数フィールドの読み書きだけのため Mutex を使う。チャネルにすると
+    /// 現在値の取得に問い合わせが必要になり、同期 API からも参照する都合で複雑になる。
     wait_state: Arc<std::sync::Mutex<WaitState>>,
     /// ログ取得元。再 start 時に差し替えるため Mutex で保持する。
+    ///
+    /// 差し替えは `&self` の再 start 経路から行うため interior mutability が要る。
+    /// 値の取得・差し替えは短時間で完結し、await をまたがない。
     log_source: std::sync::Mutex<ContainerLogSource>,
     /// LogConsumer 配信タスクへの停止指示 (macOS)。再 start 時に新旧を差し替える。
+    ///
+    /// `AtomicBool` 自体はロック不要だが、差し替え対象の `Arc` を `&self` から
+    /// 更新する必要があるため Mutex で保護する。ロック保持中に await はしない。
     #[cfg(target_os = "macos")]
     log_stop: std::sync::Mutex<Arc<AtomicBool>>,
     /// LogConsumer 再 spawn 用に保持する。未登録なら None。
@@ -274,6 +284,23 @@ impl<I: Image> ContainerAsync<I> {
                 id: self.id.clone(),
                 port: internal_port,
             })
+    }
+
+    /// コンテナポートから、テストプロセスが接続する具体的なアドレスを解決する。
+    ///
+    /// ホストを名前解決し、公開バインディングの address family に合うものを選ぶ。
+    /// IPv4 のアドレスとバインディングが揃う場合は IPv4 を優先し、無ければ IPv6 を使う。
+    /// 接続の疎通確認は行わない。TLS のホスト名検証など元のホスト名が必要な場合は
+    /// [`ContainerAsync::get_host`] を別途使うこと。
+    pub async fn get_endpoint(
+        &self,
+        internal_port: impl Into<ContainerPort>,
+    ) -> std::result::Result<std::net::SocketAddr, crate::core::EndpointError> {
+        let host = self.get_host().await?;
+        self.ports()
+            .await?
+            .endpoint_for(&host, internal_port.into())
+            .await
     }
 
     /// コンテナのブリッジ IP アドレスを取得する。
@@ -559,7 +586,7 @@ impl<I: Image> ContainerAsync<I> {
 
         // exec_after_start を実行する (本家の公開 start() と同じ構造)。
         let state = self.container_state().await?;
-        for cmd in self.image.exec_after_start(state)? {
+        for cmd in self.image().exec_after_start_async(state).await? {
             self.exec(cmd).await?;
         }
         Ok(())
@@ -930,10 +957,10 @@ impl<I: Image> ContainerAsync<I> {
     /// 超過時は best-effort であり成否の `Result` も返さないため、確実な完了保証と
     /// 成否が必要ならこのメソッドを使うこと。
     ///
-    /// # `keep` ゲートとの非対称
+    /// # 自動削除の抑止
     ///
-    /// このメソッドは `TESTCONTAINERS_COMMAND=keep` でも削除する。`keep` ゲートは
-    /// `Drop` の削除のみを抑止する仕様であり、明示 `rm` には効かない。
+    /// このメソッドは `SHIGUREDO_CONTAINER_COMMAND=keep` でも削除する。環境変数は
+    /// `Drop` 時の自動削除だけを抑止し、明示 `rm` には影響しない。
     ///
     /// 削除は常に `force=true` で行われるため実行中でもそのまま削除でき、バックエンドが
     /// 404 を返した場合 (既に削除済み) は冪等成功として扱う。
@@ -970,10 +997,10 @@ impl<I: Image> ContainerAsync<I> {
     ///   であり成否の `Result` も返さない。確実な完了保証と成否が必要ならこのメソッド
     ///   または `rm()` を使うこと
     ///
-    /// # `keep` ゲートとの非対称
+    /// # 自動削除の抑止
     ///
-    /// このメソッドは `TESTCONTAINERS_COMMAND=keep` でも削除する。`keep` ゲートは
-    /// `Drop` の削除のみを抑止する仕様であり、明示 `rm` / `rm_blocking` には効かない。
+    /// このメソッドは `SHIGUREDO_CONTAINER_COMMAND=keep` でも削除する。環境変数は
+    /// `Drop` 時の自動削除だけを抑止し、明示 `rm` / `rm_blocking` には影響しない。
     ///
     /// 削除は常に `force=true` で行われるため実行中でもそのまま削除でき、バックエンドが
     /// 404 を返した場合 (既に削除済み) は冪等成功として扱う。
@@ -1566,8 +1593,7 @@ const DROP_REMOVE_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// いずれの経路でも失敗は `tracing::error` にのみ記録され、呼び出し側には届かない。
 /// 完了を待ちたい、または成否を `Result` で扱いたい場合は明示 `rm().await` を使うこと。
-/// `TESTCONTAINERS_COMMAND=keep` のときは Drop は削除しない (明示 `rm` は `keep` でも
-/// 削除する。ゲートは非対称)。
+/// `SHIGUREDO_CONTAINER_COMMAND=keep` のときは Drop では削除しない (明示 `rm` は削除する)。
 impl<I: Image> Drop for ContainerAsync<I> {
     fn drop(&mut self) {
         // 共通の前置き: ログ配信を停止する (macOS: 停止フラグ、Linux: shutdown)。
@@ -1615,13 +1641,7 @@ impl<I: Image> Drop for ContainerAsync<I> {
             }
         }
 
-        if self.dropped {
-            return;
-        }
-        if !matches!(
-            crate::core::env::command(),
-            crate::core::env::Command::Remove
-        ) {
+        if self.dropped || crate::core::env::keep() {
             return;
         }
 

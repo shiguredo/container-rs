@@ -9,7 +9,10 @@ use nojson::DisplayJson;
 use crate::{
     ContainerRequest, Image,
     core::{
-        client::xpc_client::VolumeResolution, error::Result, mounts::AccessMode,
+        client::xpc_client::VolumeResolution,
+        error::{ClientError, Result},
+        mounts::AccessMode,
+        network::NetworkAttachment,
         ports::ContainerPort,
     },
 };
@@ -94,6 +97,57 @@ pub(crate) fn reject_sctp_ports<I: Image>(req: &ContainerRequest<I>) -> Result<(
     Ok(())
 }
 
+/// macOS (Apple container) のネットワークエイリアスを検証する。
+///
+/// Apple container の `AliasPolicy` は完全修飾名 (2 ラベル以上) と 1 アタッチメント
+/// あたり最大 32 個を要求する。CLI と違い本クレートは既定 DNS ドメインを補完しない
+/// ため、先頭の `.` を除いて `.` を含まない名前は pull 前に明示エラーにする。
+/// 空文字列と重複は共通検証 (`validate_network_aliases`) で落とす。
+pub(crate) fn validate_macos_network_aliases(aliases: &[String]) -> Result<()> {
+    // 空文字列と重複は両バックエンド共通の規則なので、先に共通検証へ委譲する。
+    crate::core::containers::request::validate_network_aliases(aliases)?;
+
+    // Apple container の上限。Docker には同等の上限が無いため macOS だけで適用する。
+    if aliases.len() > 32 {
+        return Err(ClientError::Configuration(format!(
+            "too many network aliases: Apple container allows at most 32 per network attachment (got {})",
+            aliases.len()
+        ))
+        .into());
+    }
+
+    for alias in aliases {
+        // 先頭の `.` はサブツリーエイリアスの印で、名前本体はその次から始まる。
+        let name = alias.strip_prefix('.').unwrap_or(alias);
+        if !name.contains('.') {
+            return Err(ClientError::Configuration(format!(
+                "network alias {alias:?} must be fully qualified on Apple container \
+                 (for example \"api.example.test\" or \".example.test\")"
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// macOS (Apple container) の全ネットワーク添付を検証する。
+///
+/// 空の名前・エイリアスと、添付ごとのエイリアス制約
+/// (`validate_macos_network_aliases`) を確認する。
+pub(crate) fn validate_macos_network_attachments(networks: &[NetworkAttachment]) -> Result<()> {
+    let mut attachments = crate::core::network::NetworkAttachments::default();
+    for network in networks {
+        attachments.add(network.clone());
+    }
+    attachments
+        .validate_common()
+        .map_err(ClientError::NetworkConfiguration)?;
+    for network in networks {
+        validate_macos_network_aliases(network.aliases())?;
+    }
+    Ok(())
+}
+
 /// Swift の Date 参照日 (2001-01-01T00:00:00Z) の Unix epoch 秒。
 const SWIFT_REFERENCE_DATE_UNIX_SECS: f64 = 978_307_200.0;
 
@@ -132,10 +186,16 @@ pub(crate) fn build_config<I: Image>(
     );
 
     // image_ref の正規化。pull / resolve と同じ規則で完全修飾形式にする。
-    let image_ref = crate::core::client::xpc_client::normalize_image_reference(&req.descriptor());
+    // タグ付きダイジェストの場合、Apple container は name:tag@digest の参照を
+    // 見つけられないため、内容を選ぶ name@digest の参照を使う。
+    let image_reference = req.image_reference();
+    let image_ref = image_reference
+        .digest_reference()
+        .unwrap_or_else(|| image_reference.to_string());
+    let image_ref = crate::core::client::xpc_client::normalize_image_reference(&image_ref);
 
     // cpus。Apple container のデフォルト (ContainerSystemConfig の defaultCPUs = 4) と同値。
-    // 本家 testcontainers 0.27 に CPU / メモリ指定の API は無いため固定値でよい。
+    // 本家 testcontainers 0.29 に CPU / メモリ指定の API は無いため固定値でよい。
     let cpus = 4i32;
 
     // working directory。
@@ -152,6 +212,11 @@ pub(crate) fn build_config<I: Image>(
 
     // Apple container は SCTP 未対応。XPC に渡す前に明示エラーで落とす。
     reject_sctp_ports(req)?;
+
+    // ネットワークエイリアスは Apple container の AliasPolicy に合わせて検証する。
+    // start 側でも pull 前に検証するが、build_config を直接呼ぶ経路 (テスト等) でも
+    // 検出できるようここでも確認する。
+    validate_macos_network_attachments(req.networks())?;
 
     // 同一コンテナポートへの重複マッピングは黙って潰れないよう明示エラーにする。
     // pull 前検証 (AsyncRunner) にも防御があるが、build_config を直接呼ぶ経路
@@ -235,13 +300,6 @@ pub(crate) fn build_config<I: Image>(
         req.cap_add().cloned().unwrap_or_default()
     };
 
-    // network。未指定なら Apple container 標準の "default" ネットワークに接続する。
-    // 指定されたネットワークが存在しない場合は containerCreate がエラーを返す。
-    let network = req
-        .network()
-        .clone()
-        .unwrap_or_else(|| "default".to_string());
-
     Ok(ContainerCfg {
         id: id.to_string(),
         // 明示 hostname → container_name → コンテナ ID の優先順位。
@@ -263,7 +321,7 @@ pub(crate) fn build_config<I: Image>(
         cap_drop: req.cap_drop().cloned().unwrap_or_default(),
         shm_size: req.shm_size(),
         user: parse_user(req.user())?,
-        network,
+        networks: req.networks().to_vec(),
         architecture: architecture.to_string(),
         rosetta,
         ssh: req.ssh(),
@@ -355,7 +413,7 @@ pub(crate) struct ContainerCfg {
     cap_drop: Vec<String>,
     shm_size: Option<u64>,
     user: ProcessUser,
-    network: String,
+    networks: Vec<NetworkAttachment>,
     architecture: String,
     rosetta: bool,
     ssh: bool,
@@ -370,6 +428,30 @@ pub(crate) struct ContainerCfg {
 
 impl DisplayJson for ContainerCfg {
     fn fmt(&self, f: &mut nojson::JsonFormatter) -> std::fmt::Result {
+        // 添付が無い場合は Apple container 標準の "default" ネットワークに接続する。
+        // 複数添付時は先頭だけがリクエストの hostname を使い、残りはコンテナ ID を使う
+        // (CLI の `getAttachmentConfigurations` と同じ規則。ホスト名の重複を避ける)。
+        let networks: Vec<NetworkCfg> = if self.networks.is_empty() {
+            vec![NetworkCfg {
+                network: "default".to_string(),
+                hostname: self.hostname.clone(),
+                aliases: Vec::new(),
+            }]
+        } else {
+            self.networks
+                .iter()
+                .enumerate()
+                .map(|(index, network)| NetworkCfg {
+                    network: network.name().to_string(),
+                    hostname: if index == 0 {
+                        self.hostname.clone()
+                    } else {
+                        self.id.clone()
+                    },
+                    aliases: network.aliases().to_vec(),
+                })
+                .collect()
+        };
         f.object(|f| {
             f.member("id", &self.id)?;
             f.member(
@@ -384,13 +466,7 @@ impl DisplayJson for ContainerCfg {
             f.member("publishedSockets", Vec::<String>::new())?;
             f.member("labels", &self.labels)?;
             f.member("sysctls", HashMap::<String, String>::new())?;
-            f.member(
-                "networks",
-                vec![NetworkCfg {
-                    network: self.network.clone(),
-                    hostname: self.hostname.clone(),
-                }],
-            )?;
+            f.member("networks", &networks)?;
             f.member(
                 "dns",
                 &DnsCfg {
@@ -711,6 +787,7 @@ impl DisplayJson for ResourcesCfg {
 struct NetworkCfg {
     network: String,
     hostname: String,
+    aliases: Vec<String>,
 }
 impl DisplayJson for NetworkCfg {
     fn fmt(&self, f: &mut nojson::JsonFormatter) -> std::fmt::Result {
@@ -721,6 +798,7 @@ impl DisplayJson for NetworkCfg {
                 &NetOpts {
                     hostname: self.hostname.clone(),
                     mtu: 1280,
+                    aliases: self.aliases.clone(),
                 },
             )
         })
@@ -730,12 +808,18 @@ impl DisplayJson for NetworkCfg {
 struct NetOpts {
     hostname: String,
     mtu: u32,
+    /// 空のときは `aliases` キー自体を出さない (Apple のエンコーダと同じ表現)。
+    aliases: Vec<String>,
 }
 impl DisplayJson for NetOpts {
     fn fmt(&self, f: &mut nojson::JsonFormatter) -> std::fmt::Result {
         f.object(|f| {
             f.member("hostname", &self.hostname)?;
-            f.member("mtu", self.mtu)
+            f.member("mtu", self.mtu)?;
+            if !self.aliases.is_empty() {
+                f.member("aliases", &self.aliases)?;
+            }
+            Ok(())
         })
     }
 }
@@ -1003,7 +1087,8 @@ mod tests {
             &HashMap::new(),
         )
         .expect("build_config が成功すること");
-        assert_eq!(cfg.network, "my-net");
+        assert_eq!(cfg.networks.len(), 1, "添付が 1 件であること");
+        assert_eq!(cfg.networks[0].name(), "my-net");
 
         let json = String::from_utf8(j(&cfg)).expect("設定が有効な UTF-8 JSON であること");
         assert!(json.contains("\"networks\":[{\"network\":\"my-net\""));
@@ -1022,7 +1107,10 @@ mod tests {
             &HashMap::new(),
         )
         .expect("build_config が成功すること");
-        assert_eq!(cfg.network, "default");
+        assert!(
+            cfg.networks.is_empty(),
+            "未指定時は添付を持たず、シリアライズ時に default を補うこと"
+        );
 
         let json = String::from_utf8(j(&cfg)).expect("設定が有効な UTF-8 JSON であること");
         assert!(json.contains("\"networks\":[{\"network\":\"default\""));
@@ -1926,8 +2014,8 @@ mod tests {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> crate::core::ImageSelection {
+            crate::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<crate::core::WaitFor> {
@@ -1966,6 +2054,109 @@ mod tests {
                 "IMAGE_ONLY=from_image_only".to_string(),
                 "REQ_ONLY=from_request_only".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn network_aliases_are_reflected_in_container_cfg_json() {
+        // 複数の with_network_alias / with_network_aliases が
+        // networks[0].options.aliases に順序どおり並ぶこと。
+        let req: ContainerRequest<GenericImage> = GenericImage::new("alpine", "latest")
+            .with_cmd(["sleep", "1"])
+            .with_network("my-net")
+            .with_network_alias("api.example.test")
+            .with_network_aliases(["db.example.test", "cache.example.test"]);
+        let cfg = build_config(
+            &req,
+            "test-id",
+            "{}",
+            &crate::core::client::image_config::ImageConfig::default(),
+            &HashMap::new(),
+        )
+        .expect("build_config が成功すること");
+
+        let json = String::from_utf8(j(&cfg)).expect("設定が有効な UTF-8 JSON であること");
+        assert!(
+            json.contains(
+                "\"aliases\":[\"api.example.test\",\"db.example.test\",\"cache.example.test\"]"
+            ),
+            "JSON にエイリアスが順序どおり含まれること: {json}"
+        );
+    }
+
+    #[test]
+    fn network_aliases_are_omitted_when_unspecified_in_container_cfg_json() {
+        // エイリアス未指定時は aliases キー自体を出さないこと (既存の送信内容を変えない)。
+        let req: ContainerRequest<GenericImage> =
+            GenericImage::new("alpine", "latest").with_cmd(["sleep", "1"]);
+        let cfg = build_config(
+            &req,
+            "test-id",
+            "{}",
+            &crate::core::client::image_config::ImageConfig::default(),
+            &HashMap::new(),
+        )
+        .expect("build_config が成功すること");
+
+        let json = String::from_utf8(j(&cfg)).expect("設定が有効な UTF-8 JSON であること");
+        assert!(
+            !json.contains("\"aliases\""),
+            "エイリアス未指定時に aliases キーが出ないこと: {json}"
+        );
+    }
+
+    #[test]
+    fn build_config_rejects_single_label_network_alias() {
+        // start 側の検証を経由しない build_config 直接呼び出しでも、
+        // Apple container が受け付けない 1 ラベルのエイリアスを検出すること。
+        let req: ContainerRequest<GenericImage> = GenericImage::new("alpine", "latest")
+            .with_cmd(["sleep", "1"])
+            .with_network_alias("api");
+        let err = match build_config(
+            &req,
+            "test-id",
+            "{}",
+            &crate::core::client::image_config::ImageConfig::default(),
+            &HashMap::new(),
+        ) {
+            Ok(_) => panic!("1 ラベルのエイリアスはエラーになること"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains("must be fully qualified"),
+            "build_config が fully qualified エラーを返すこと: {err}"
+        );
+    }
+
+    #[test]
+    fn validate_macos_network_aliases_rejects_single_label_and_too_many() {
+        // Apple container は完全修飾名 (2 ラベル以上) と 32 個以下しか受け付けない。
+        let err = validate_macos_network_aliases(&["api".to_string()]).unwrap_err();
+        assert!(
+            err.to_string().contains("must be fully qualified"),
+            "1 ラベルの名前は fully qualified エラーになること: {err}"
+        );
+        // 先頭の `.` を除いたサブツリー名も 2 ラベル以上が必要。
+        let err = validate_macos_network_aliases(&[".api".to_string()]).unwrap_err();
+        assert!(
+            err.to_string().contains("must be fully qualified"),
+            "1 ラベルのサブツリー名も fully qualified エラーになること: {err}"
+        );
+
+        let too_many: Vec<String> = (0..33).map(|i| format!("api{i}.example.test")).collect();
+        let err = validate_macos_network_aliases(&too_many).unwrap_err();
+        assert!(
+            err.to_string().contains("at most 32"),
+            "33 個は上限エラーになること: {err}"
+        );
+
+        // 完全修飾名とサブツリー名は許可される。
+        assert!(
+            validate_macos_network_aliases(&[
+                "api.example.test".to_string(),
+                ".example.test".to_string()
+            ])
+            .is_ok()
         );
     }
 }

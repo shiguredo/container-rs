@@ -38,14 +38,15 @@
 //!
 //! # プラットフォーム差
 //!
-//! - macOS: Apple Container の XPC 経由でコンテナを管理する。pause / unpause は未対応。
-//! - Linux: Docker Engine API 経由でコンテナを管理する。`with_ssh` は未対応。
+//! - macOS: Apple container 1.6.0 以上が必要。XPC 経由でコンテナを管理する。pause / unpause は未対応。
+//! - Linux: Docker Engine API 経由でコンテナを管理する。`with_ssh` / `with_masked_paths` /
+//!   `with_readonly_paths` / `with_kernel` は未対応 (start 時に明示エラー)。
 //!
 //! 対応範囲の詳細は `docs/TESTCONTAINERS.md` と README の WARNING を参照すること。
 //!
 //! # 環境変数
 //!
-//! - `TESTCONTAINERS_COMMAND`: `keep` を設定すると Drop 時にコンテナを削除しない (デバッグ用)。
+//! - `SHIGUREDO_CONTAINER_COMMAND`: `keep` を設定すると Drop 時にコンテナを削除しない (デバッグ用)。
 
 #![warn(missing_docs)]
 
@@ -60,7 +61,8 @@ mod xpc;
 
 pub use crate::core::error::Error;
 pub use crate::core::{
-    ContainerAsync, ContainerRequest, ExecCommand, Healthcheck, Image, ImageExt, WaitFor,
+    ContainerAsync, ContainerRequest, ExecCommand, Healthcheck, Image, ImageExt, NetworkAttachment,
+    WaitFor,
 };
 pub use crate::images::GenericImage;
 pub use crate::runners::AsyncRunner;

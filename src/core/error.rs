@@ -115,6 +115,10 @@ pub enum ClientError {
     ContainerNotFound(String),
     /// コンテナ内のパスが見つからない (コンテナ自体は存在する)。
     ContainerPathNotFound(String),
+    /// ネットワーク添付の設定が不正。
+    NetworkConfiguration(crate::core::NetworkConfigurationError),
+    /// コンテナをネットワークへ追加接続できなかった。
+    ConnectNetwork(String),
     /// 設定エラー。
     Configuration(String),
     /// JSON パースエラー。
@@ -132,6 +136,10 @@ impl fmt::Display for ClientError {
             ClientError::ImageNotFound(s) => write!(f, "image not found: {s}"),
             ClientError::ContainerNotFound(s) => write!(f, "container not found: {s}"),
             ClientError::ContainerPathNotFound(s) => write!(f, "container path not found: {s}"),
+            ClientError::NetworkConfiguration(e) => write!(f, "network configuration error: {e}"),
+            ClientError::ConnectNetwork(s) => {
+                write!(f, "failed to connect container to network: {s}")
+            }
             ClientError::Configuration(s) => write!(f, "configuration error: {s}"),
             ClientError::Json(s) => write!(f, "JSON parse error: {s}"),
             ClientError::Other(s) => write!(f, "{s}"),
@@ -139,7 +147,14 @@ impl fmt::Display for ClientError {
     }
 }
 
-impl StdError for ClientError {}
+impl StdError for ClientError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match self {
+            ClientError::NetworkConfiguration(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 /// exec 操作のエラー。
 #[derive(Debug)]

@@ -35,8 +35,8 @@ impl Image for DefaultEnvImage {
         "alpine"
     }
 
-    fn tag(&self) -> &str {
-        "latest"
+    fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+        shiguredo_container::core::ImageSelection::from_tag("latest")
     }
 
     fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -105,14 +105,17 @@ fn assert_io_error(err: &Error) {
 ///
 /// Runtime 外 Drop や明示 `rm` の後で使う。両者とも呼び出し復帰時点で削除試行 (または
 /// 削除処理) が終わっているため、ポーリング無しの 1 ショット判定で足りる。
+/// 不在時の検査エラー出力 (Podman はイメージ照会の失敗も stderr に書く) で
+/// テストログを汚さないよう、出力は捕捉して失敗時だけメッセージに含める。
 fn assert_absent_once_blocking(id: &str) {
-    let status = std::process::Command::new("docker")
+    let output = std::process::Command::new("docker")
         .args(["inspect", id])
-        .status()
+        .output()
         .expect("docker inspect の実行に失敗した");
     assert!(
-        !status.success(),
-        "削除試行完了直後は 1 ショット inspect で不在であること: {id}"
+        !output.status.success(),
+        "削除試行完了直後は 1 ショット inspect で不在であること: {id}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -123,17 +126,18 @@ fn assert_absent_once_blocking(id: &str) {
 /// 内で完了を待つため、いずれもポーリング無しの 1 ショット判定で足りる。
 async fn assert_absent_once(id: &str) {
     let id_owned = id.to_string();
-    let status = tokio::task::spawn_blocking(move || {
+    let output = tokio::task::spawn_blocking(move || {
         std::process::Command::new("docker")
             .args(["inspect", &id_owned])
-            .status()
+            .output()
             .expect("docker inspect の実行に失敗した")
     })
     .await
     .expect("docker inspect の spawn_blocking に失敗した");
     assert!(
-        !status.success(),
-        "削除完了直後は 1 ショット inspect で不在であること: {id}"
+        !output.status.success(),
+        "削除完了直後は 1 ショット inspect で不在であること: {id}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -348,11 +352,18 @@ mod interaction {
     ///
     /// 再 start 時に世代管理 (bump + 再武装) が正しく動作し、
     /// 旧世代の exit code が新世代に漏れないことを検証する。
-    /// `sleep 2; exit 42` を使い、再 start 後に exit code を確認する猶予を確保する。
+    /// 初回起動だけ exit 42 し、再 start 後は running を維持するコマンドを使い、
+    /// 高負荷で再 start に時間がかかっても検証が成立するようにする。
     #[tokio::test]
     async fn alpine_exit_code_after_restart_returns_none() {
         let container = GenericImage::new("alpine", "latest")
-            .with_cmd(["sh", "-c", "sleep 2; exit 42"])
+            .with_cmd([
+                "sh",
+                "-c",
+                // `/tmp/restarted` はコンテナの書き込みレイヤに残るため、
+                // 再 start では sleep 30 側に分岐して running を維持する。
+                "if [ -f /tmp/restarted ]; then sleep 30; else touch /tmp/restarted; sleep 2; exit 42; fi",
+            ])
             .start()
             .await
             .expect("alpine コンテナの起動に失敗した");
@@ -409,6 +420,254 @@ mod interaction {
         );
 
         container.rm().await.expect("rm に失敗した");
+    }
+
+    /// Linux で user-defined network 上のネットワークエイリアスが解決されること。
+    ///
+    /// Docker のエイリアスは user-defined network でのみ有効なため、テスト用
+    /// ネットワークを CLI で作成する。同じネットワークの別コンテナから
+    /// `getent hosts` で解決できることを確認する。
+    #[tokio::test]
+    async fn network_alias_resolves_on_user_defined_network() {
+        // 並列実行で衝突しないよう、pid とナノ秒を含む一意なネットワーク名にする。
+        let net = format!(
+            "shiguredo-rs-alias-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("UNIX_EPOCH 以降の時刻であること")
+                .as_nanos()
+        );
+        let output = std::process::Command::new("docker")
+            .args(["network", "create", &net])
+            .output()
+            .expect("docker network create の実行に失敗した");
+        assert!(
+            output.status.success(),
+            "テスト用ネットワークの作成に失敗した: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let server = GenericImage::new("alpine", "latest")
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .with_network(&net)
+            .with_network_aliases(["api.example.test", "db.example.test"])
+            .start()
+            .await
+            .expect("エイリアス付き server コンテナの起動に失敗した");
+        let server_ip = server
+            .get_bridge_ip_address()
+            .await
+            .expect("server のブリッジ IP アドレス取得に失敗した");
+
+        let client = GenericImage::new("alpine", "latest")
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .with_network(&net)
+            .start()
+            .await
+            .expect("client コンテナの起動に失敗した");
+
+        // 2 つのエイリアスがどちらも server の IP に解決されること。
+        let mut result = client
+            .exec(ExecCommand::new([
+                "sh",
+                "-c",
+                "getent hosts api.example.test && getent hosts db.example.test",
+            ]))
+            .await
+            .expect("getent hosts の exec に失敗した");
+        assert_eq!(
+            result
+                .exit_code()
+                .await
+                .expect("exit code の取得に失敗した"),
+            Some(0),
+            "getent hosts が成功すること"
+        );
+        let stdout = result
+            .stdout_to_vec()
+            .await
+            .expect("stdout の取得に失敗した");
+        let stdout = String::from_utf8_lossy(&stdout);
+        assert!(
+            stdout.matches(&server_ip.to_string()).count() >= 2,
+            "2 つのエイリアスが server の IP {server_ip} に解決されること: {stdout}"
+        );
+
+        client.rm().await.expect("client の削除に失敗した");
+        server.rm().await.expect("server の削除に失敗した");
+
+        // コンテナ削除が非同期に完了するため少し待ってからネットワークを削除する。
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let output = std::process::Command::new("docker")
+            .args(["network", "rm", &net])
+            .output()
+            .expect("docker network rm の実行に失敗した");
+        assert!(
+            output.status.success(),
+            "テスト用ネットワークの削除に失敗した: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Linux で複数ネットワーク添付とネットワーク単位のエイリアスが解決されること。
+    ///
+    /// 1 つ目のネットワークは create 時の EndpointsConfig、2 つ目は
+    /// `POST /networks/{id}/connect` で接続され、それぞれのエイリアスが
+    /// 解決できることを確認する。
+    #[tokio::test]
+    async fn multiple_network_attachments_resolve_per_network_aliases() {
+        let unique = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("UNIX_EPOCH 以降の時刻であること")
+                .as_nanos()
+        );
+        let net1 = format!("shiguredo-rs-multi1-{unique}");
+        let net2 = format!("shiguredo-rs-multi2-{unique}");
+        for net in [&net1, &net2] {
+            let output = std::process::Command::new("docker")
+                .args(["network", "create", net])
+                .output()
+                .expect("docker network create の実行に失敗した");
+            assert!(
+                output.status.success(),
+                "テスト用ネットワーク {net} の作成に失敗した: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        let server = GenericImage::new("alpine", "latest")
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .with_network((net1.as_str(), ["api.example.test"]))
+            .add_network((net2.as_str(), ["db.example.test"]))
+            .start()
+            .await
+            .expect("複数ネットワーク添付の server コンテナ起動に失敗した");
+        let server_ip = server
+            .get_bridge_ip_address()
+            .await
+            .expect("server のブリッジ IP アドレス取得に失敗した");
+
+        let client = GenericImage::new("alpine", "latest")
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .with_network(net1.as_str())
+            .add_network(net2.as_str())
+            .start()
+            .await
+            .expect("複数ネットワーク添付の client コンテナ起動に失敗した");
+
+        let mut result = client
+            .exec(ExecCommand::new([
+                "sh",
+                "-c",
+                "getent hosts api.example.test && getent hosts db.example.test",
+            ]))
+            .await
+            .expect("getent hosts の exec に失敗した");
+        assert_eq!(
+            result
+                .exit_code()
+                .await
+                .expect("exit code の取得に失敗した"),
+            Some(0),
+            "1 つ目・2 つ目のネットワークのエイリアスがどちらも解決できること"
+        );
+        let stdout = result
+            .stdout_to_vec()
+            .await
+            .expect("stdout の取得に失敗した");
+        let stdout = String::from_utf8_lossy(&stdout);
+        assert!(
+            stdout.contains(&server_ip.to_string()),
+            "api.example.test が server の IP {server_ip} に解決されること: {stdout}"
+        );
+
+        client.rm().await.expect("client の削除に失敗した");
+        server.rm().await.expect("server の削除に失敗した");
+
+        // コンテナ削除が非同期に完了するため少し待ってからネットワークを削除する。
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for net in [&net1, &net2] {
+            let output = std::process::Command::new("docker")
+                .args(["network", "rm", net])
+                .output()
+                .expect("docker network rm の実行に失敗した");
+            assert!(
+                output.status.success(),
+                "テスト用ネットワーク {net} の削除に失敗した: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    /// Linux で `with_digest` / `with_tag_and_digest` がダイジェストからコンテナを
+    /// 起動できること。
+    #[tokio::test]
+    async fn with_digest_and_tag_and_digest_start_from_digest() {
+        let output = std::process::Command::new("docker")
+            .args(["image", "inspect", "alpine:latest"])
+            .output()
+            .expect("docker image inspect の実行に失敗した");
+        if !output.status.success() {
+            eprintln!(
+                "スキップ: alpine:latest の inspect に失敗した: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let parsed =
+            nojson::RawJson::parse(&text).expect("image inspect の JSON をパースできること");
+        let first = parsed
+            .value()
+            .to_array()
+            .expect("image inspect の JSON が配列であること")
+            .next()
+            .expect("image inspect の JSON に要素があること");
+        let repo_digests = first
+            .to_member("RepoDigests")
+            .ok()
+            .and_then(|m| m.required().ok())
+            .and_then(|v| v.to_array().ok())
+            .expect("image inspect の JSON に RepoDigests があること");
+        let mut digest = None;
+        for value in repo_digests {
+            let text: String =
+                TryInto::<String>::try_into(value).expect("RepoDigests の要素が文字列であること");
+            if let Some((_, found)) = text.split_once('@') {
+                digest = Some(found.to_string());
+                break;
+            }
+        }
+        let Some(digest) = digest else {
+            eprintln!("スキップ: alpine:latest の RepoDigests にダイジェストが無い");
+            return;
+        };
+
+        let with_digest = GenericImage::new("alpine", "latest")
+            .with_digest(digest.clone())
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .start()
+            .await
+            .expect("with_digest での alpine 起動に失敗した");
+        with_digest
+            .rm()
+            .await
+            .expect("with_digest のコンテナ削除に失敗した");
+
+        let with_tag_and_digest = GenericImage::new("alpine", "latest")
+            .with_tag_and_digest("latest", digest)
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .start()
+            .await
+            .expect("with_tag_and_digest での alpine 起動に失敗した");
+        with_tag_and_digest
+            .rm()
+            .await
+            .expect("with_tag_and_digest のコンテナ削除に失敗した");
     }
 
     /// Linux で exec の with_env_vars が環境変数を exec プロセスに渡すこと。

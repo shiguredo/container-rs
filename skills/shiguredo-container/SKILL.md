@@ -10,25 +10,25 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 ## 特徴
 
 - **macOS がメイン対象**: Apple container の XPC API を自前実装で直接叩く。Docker Desktop 不要
-- **Linux 対応**: Docker Engine API (`/var/run/docker.sock`) を利用。ライフサイクル (start / exec / stop / rm / Drop)、ログ関連 (stdout / stderr / ログ待機 / LogConsumer)、ホストポート公開、ファイルコピー (`copy_file_from` / `with_copy_to`)、ヘルスチェック (`with_health_check` / `WaitFor::healthcheck`)、exec (stdout / stderr / env)、bridge IP 取得、pause / unpause、ExitWaitStrategy が動く。`with_ssh` とネットワークの自動作成・自動削除などは未対応
-- **testcontainers-rs 互換 API**: 学習コスト削減のため公開 API を testcontainers-rs 0.27 に寄せている (完全互換は目指さない)
+- **Linux 対応**: Docker Engine API 互換の Unix ソケットを利用 (Docker / Podman を自動検出し、`DOCKER_HOST` で明示指定も可能)。ライフサイクル (start / exec / stop / rm / Drop)、ログ関連 (stdout / stderr / ログ待機 / LogConsumer)、ホストポート公開、ファイルコピー (`copy_file_from` / `with_copy_to`)、ヘルスチェック (`with_health_check` / `WaitFor::healthcheck`)、exec (stdout / stderr / env)、bridge IP 取得、pause / unpause、ExitWaitStrategy が動く。`with_ssh` / `with_masked_paths` / `with_readonly_paths` / `with_kernel` とネットワークの自動作成・自動削除などは未対応
+- **testcontainers-rs 利用者への移行しやすさ**: testcontainers-rs を使っていた人が気軽に使えるよう、公開 API は testcontainers-rs を参考にしている (完全互換は目指さない)
 - **依存最小**: `base64ct` / `libc` / `nojson` / `shiguredo_http11` / `tokio` / `tracing`。bollard / reqwest / bytes 等は使わない
 - **黙って無視しない**: 未対応の設定はリクエストに保存だけして無視するのではなく、start / create 時に明示エラーを返す
 
 ## バージョン情報
 
 - crate 名: `shiguredo_container`
-- バージョン: 2026.1.0
+- バージョン: 2026.2.0
 - Rust Edition: 2024
-- 最小 Rust バージョン: 1.93
+- 最小 Rust バージョン: 1.95
 - ライセンス: Apache-2.0
 
 ## 要件
 
 | OS | ランタイム | 備考 |
 |:--|:--|:--|
-| macOS 26 (Apple Silicon) | `container` (`brew install container`) | Apple container 1.2.0 以上・`container system start` 済みであること |
-| Linux | Docker Engine (Docker Engine API 互換) | Podman 等 API 互換ランタイムも可 |
+| macOS 26 (Apple Silicon) | `container` (`brew install container`) | Apple container 1.6.0 以上・`container system start` 済みであること |
+| Linux | Docker Engine または Podman (Docker Engine API 互換) | Podman は Docker 互換 API を起動しておくこと |
 
 ## feature フラグ
 
@@ -45,7 +45,8 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | 型 / トレイト | 説明 |
 |:--|:--|
 | `GenericImage` | 汎用イメージ定義。`new(name, tag)`, `with_wait_for(WaitFor)`, `with_entrypoint(&str)`, `with_exposed_port(ContainerPort)` |
-| `Image` | イメージトレイト (`name()`, `tag()`, `ready_conditions()`, `env_vars()`, `mounts()`, `cmd()`, `expose_ports()`, `exec_after_start()`, `exec_before_ready()` 等)。独自イメージ型を作るときに実装する |
+| `Image` | イメージトレイト (`name()`, `image_selection()`, `ready_conditions()`, `env_vars()`, `mounts()`, `cmd()`, `expose_ports()`, `exec_after_start()`, `exec_after_start_async()`, `exec_before_ready()` 等)。独自イメージ型を作るときに実装する。`image_selection()` は `ImageSelection::from_tag(...)` などで必ず指定する |
+| `NetworkAttachment` | ネットワーク名とエイリアスを保持する添付設定 (`new(name)`, `with_alias`, `with_aliases`, `(名前, エイリアス一覧)` タプルからも作れる) |
 | `ImageExt` | リクエスト構築 builder トレイト (下表参照) |
 | `AsyncRunner` | `start() -> ContainerAsync<I>`, `pull_image() -> ContainerRequest<I>` (async) |
 | `SyncRunner` | `start() -> Container<I>`, `pull_image()` (feature = `blocking`) |
@@ -57,16 +58,18 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | `WaitFor` | 準備完了待機戦略 (下表参照) |
 | `Error` | エラー型 (下表参照) |
 
-`core::` 経由でエクスポートされる型: `ContainerState`, `ExecResult`, `SyncExecResult`, `ExtraHost`, `PortMapping`, `Host`, `Mount` / `MountType` / `AccessMode` / `MountTmpfsOptions`, `ContainerPort` / `IntoContainerPort` / `Ports`, `CmdWaitFor`, copy 系 (`CopyDataSource` / `CopyFileFromContainer` / `CopyFromContainerError` / `CopyTargetOptions` / `CopyToContainer` / `CopyToContainerError`)。待機戦略型は `core::wait::` (`HttpWaitStrategy`, `LogWaitStrategy`, `ExitWaitStrategy` 等)、ログ系は `core::logs::LogFrame` / `core::logs::LogSource` / `core::logs::LogConsumer` / `core::logs::LoggingConsumer`。
+`core::` 経由でエクスポートされる型: `ContainerState`, `ExecResult`, `SyncExecResult`, `ExtraHost`, `PortMapping`, `Host`, `Mount` / `MountType` / `AccessMode` / `MountTmpfsOptions`, `ContainerPort` / `IntoContainerPort` / `Ports`, `CmdWaitFor`, `ImageSelection` / `ImageReference`, `NetworkAttachment` / `NetworkConfigurationError`, `EndpointError`, copy 系 (`CopyDataSource` / `CopyFileFromContainer` / `CopyFromContainerError` / `CopyTargetOptions` / `CopyToContainer` / `CopyToContainerError`)。待機戦略型は `core::wait::` (`HttpWaitStrategy`, `LogWaitStrategy`, `ExitWaitStrategy` 等)、ログ系は `core::logs::LogFrame` / `core::logs::LogSource` / `core::logs::LogConsumer` / `core::logs::LoggingConsumer`。
 
 ### `ImageExt` の主要メソッド
 
 | メソッド | macOS (XPC) | Linux (Docker) |
 |:--|:--|:--|
-| `with_cmd`, `with_name`, `with_tag`, `with_container_name`, `with_label(s)`, `with_startup_timeout`, `with_working_dir`, `with_ready_conditions` | 対応 | 対応 |
+| `with_cmd`, `with_name`, `with_tag`, `with_digest`, `with_tag_and_digest`, `with_container_name`, `with_label(s)`, `with_startup_timeout`, `with_working_dir`, `with_ready_conditions` | 対応 | 対応 |
 | `with_env_var` | 対応 (`Image::env_vars` と同名の場合は `with_env_var` 側で上書き) | 対応 |
 | `with_platform` | 対応 (`"linux/amd64"` で rosetta / pull / architecture に反映。一致する manifest が無ければ異なる architecture へフォールバックせずエラー) | 対応 (pull / create の platform クエリパラメータに反映) |
-| `with_network` | 部分対応 (事前に `container network create` が必要。自動作成しない) | 対応 (事前に `docker network create` が必要。自動作成しない) |
+| `with_network` | 対応 (`impl Into<NetworkAttachment>` で 1 添付に置き換え。事前に `container network create` が必要。自動作成しない) | 対応 (`impl Into<NetworkAttachment>` で 1 添付に置き換え。事前に `docker network create` が必要。自動作成しない) |
+| `with_networks`, `add_network` | 対応 (複数ネットワーク添付。XPC `networks` 配列に反映。自動作成しない) | 対応 (2 つ目以降は `POST /networks/{id}/connect` で接続。自動作成しない) |
+| `with_network_alias`, `with_network_aliases` | **shiguredo 拡張** (最初の添付にエイリアス追加。未指定時は `default` 添付。XPC `networks[*].options.aliases` に反映。完全修飾名または先頭 `.` のサブツリー名のみ、1 アタッチメントあたり最大 32 個。サブツリー名の base は hostname か完全修飾エイリアスが所有すること。ネットワークごとの指定は `with_network((name, aliases))` か `NetworkAttachment` を使う) | 対応 (`NetworkingConfig.EndpointsConfig.<network>.Aliases` / `connect` の `EndpointConfig.Aliases` に反映。user-defined network のみ。`default` / `bridge` / `host` / `none` に付けると start 時に明示エラー) |
 | `with_mount` | 対応 (Bind / Volume / Tmpfs) | 対応 (Bind は Binds、Volume / Tmpfs は Mounts に反映) |
 | `with_copy_to` | 対応 (XPC `containerCopyIn`。start 後 copy。起動前契約なし。親作成は `createParents`。ディレクトリ再帰投入可。`uid` / `gid` はコピー後 chown で反映 (非ゼロの場合のみ、ディレクトリ一括投入時は `chown -R`)) | 対応 (create → copy → start。`PUT /containers/{id}/archive?path=/`。親ディレクトリ自動作成・ディレクトリ一括投入。`mode` / `uid` / `gid` は regular file に反映。ターゲットパスに `..` / 終端 `.` / `//` は明示エラー。1 ファイルと 1 ソース分の tar は各 64 MiB 上限) |
 | `with_mapped_port` | 対応 (`host_port = 0` は空きポートを事前割当。bind 解放後から start までの競合には自動再試行なし) | 対応 (`host_port = 0` は Docker Engine のランダム割当に委譲) |
@@ -78,7 +81,8 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | `with_user` | 部分対応 (環境により非 root UID が機能しないことがある) | 対応 |
 | `with_init` | **shiguredo 拡張** (XPC `useInit`) | 対応 (HostConfig.Init) |
 | `with_ssh` | **shiguredo 拡張** (XPC `ssh`) | start 時に明示エラー |
-| `with_masked_paths`, `with_readonly_paths` | **shiguredo 拡張** (XPC `ContainerCfg` の `maskedPaths` / `readonlyPaths` に反映。Apple container 1.2.0 以上) | start 時に明示エラー |
+| `with_masked_paths`, `with_readonly_paths` | **shiguredo 拡張** (XPC `ContainerCfg` の `maskedPaths` / `readonlyPaths` に反映) | start 時に明示エラー |
+| `with_kernel` | **shiguredo 拡張** (`containerCreate` の `kernel` (containerization の `Kernel` JSON) の `path` に file URL として反映。未指定時だけ `getDefaultKernel` を呼ぶ。パスは絶対パスかつ UTF-8 の実ファイル必須で、違反時は pull 前に `ClientError::Configuration`) | start 時に明示エラー (ホストとカーネルを共有するため指定不可) |
 | `with_health_check` | 未実装 (XPC 制約)。start 時に明示エラー | 対応 (Config.Healthcheck)。`WaitFor::healthcheck` と併用可 |
 
 本家にあって存在しないもの: `with_ulimit` / `with_cgroupns_mode` / `with_userns_mode` / `with_security_opt` / `with_host_config_modifier` / `with_reuse` / `with_exposed_host_port(s)` / `with_device_requests` (XPC に設定口が無い、または方針で未対応)。
@@ -95,7 +99,7 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | メソッド | macOS (XPC) | Linux (Docker) |
 |:--|:--|:--|
 | `id()`, `image()` | 対応 | 対応 |
-| `ports()`, `get_host_port_ipv4(port)`, `get_host_port_ipv6(port)` | 対応 | 対応 |
+| `ports()`, `get_host_port_ipv4(port)`, `get_host_port_ipv6(port)`, `get_endpoint(port)` | 対応 (`get_endpoint` はホストを名前解決し address family が合う公開バインディングへ接続する `SocketAddr` を返す) | 対応 |
 | `get_bridge_ip_address()` | 対応 (`networks[0].ipv4Address` から抽出) | 対応 (inspect の `NetworkSettings.Networks` 先頭 `IPAddress`) |
 | `get_host()` | `localhost` 固定 | `localhost` 固定 |
 | `exec(ExecCommand)` | 対応 (stdout / stderr / env 付き) | 対応 (stdout / stderr / env 付き) |
@@ -104,7 +108,7 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | `exit_code()` | 対応 (バックグラウンド wait のキャッシュ優先。停止済みかつ未観測なら 5 秒タイムアウトで都度 `containerWait`) | 部分対応 (バックグラウンド wait の観測済みキャッシュのみ) |
 | `copy_file_from(path, target)` | 対応 (`Vec<u8>` / `PathBuf` を target にできる) | 対応 (`GET /containers/{id}/archive` + 自前 ustar パーサ。source は絶対パス必須・ファイル専用。tar 全体 64 MiB 上限・超過時エラー。404 はパス不存在 `ContainerPathNotFound` / コンテナ不存在 `ContainerNotFound` を区別) |
 | `stdout(follow)`, `stderr(follow)`, `stdout_to_vec()`, `stderr_to_vec()` | 対応 (`follow=true` は追記ポーリング) | 対応 (demux 済み共有バッファ。ストリームあたり 8 MiB・drop-oldest。`follow=false` は呼び出しごとに新規 HTTP セッションで全ログ取得。セッション起動には 30 秒タイムアウト、起動成功後は解除。1-shot は各ストリーム 64 MiB 上限・超過時エラー) |
-| `Drop` | 対応 (削除。`keep` ゲートあり) | 対応 |
+| `Drop` | 対応 (削除。`SHIGUREDO_CONTAINER_COMMAND=keep` で抑止可) | 対応 |
 
 `pause` / `unpause` は macOS (XPC) には route が無いためシグネチャごと存在しない。Linux (Docker) では `#[cfg(target_os = "linux")]` で対応済み。
 
@@ -143,7 +147,8 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 
 - `Mount::bind_mount(host, container)` / `volume_mount(name, container)` / `tmpfs_mount(container)`, `with_access_mode(AccessMode::ReadOnly | ReadWrite)`。tmpfs は `with_size_bytes` / `with_size("20g")` / `with_mode(0o770)`
 - `ContainerPort::Tcp(u16)` / `Udp(u16)` / `Sctp(u16)`。`IntoContainerPort` により `80.tcp()` / `53.udp()` と書ける。SCTP は Apple container 非対応で明示エラー
-- `Ports`: `map_to_host_port_ipv4(port)` / `map_to_host_port_ipv6(port)`
+- `Ports`: `map_to_host_port_ipv4(port)` / `map_to_host_port_ipv6(port)` / `bindings(port) -> &[SocketAddr]`
+- `ContainerState::ports()` / `ContainerState::endpoint(port)`、`ContainerAsync::get_endpoint(port)` / `Container::get_endpoint(port)` でも公開ポートの接続先を解決できる。`EndpointError` は `PortNotPublished` / `ResolveHost` / `NoMatchingBinding` / `Inspect`
 - 同一コンテナポート (protocol 込み) への `with_mapped_port` の重複指定は、両 OS とも pull 前に明示エラーを返す
 
 ### `LogConsumer` / `LoggingConsumer`
@@ -259,20 +264,21 @@ let container = GenericImage::new("nginx", "latest")
 
 ## コンテナの掃除契約
 
-- 既定 (`TESTCONTAINERS_COMMAND` 未設定または `remove`) では `ContainerAsync` / `Container` の Drop 時にコンテナを削除する。削除経路は Drop が Runtime 内か外かで異なる
+- `ContainerAsync` / `Container` の Drop 時にコンテナを削除する。`SHIGUREDO_CONTAINER_COMMAND=keep` のときは削除しない。削除経路は Drop が Runtime 内か外かで異なる
   - Runtime 内 Drop (`Handle::try_current()` が `Ok`): 削除を専用 std スレッドで実行し、5 秒 (`DROP_REMOVE_TIMEOUT`) を上限に完了を待つ。timeout 内に完了すれば `drop` 復帰時点で削除は終わっている。超過時は best-effort (削除スレッドは裏で走り続けるが、`drop` 直後にプロセスが終了すると中断され得る)
   - Runtime 外 Drop: 呼び出しスレッドで削除試行が終わるまで待つ (成功は保証しない。失敗は `tracing::error` に記録するのみで呼び出し側には届かない)
-- 削除の完了待ち、または成否の `Result` が必要なら明示 `rm()` を使う (async は `rm().await`、sync は `rm()`)。同期コンテキスト (Runtime 内の Drop ガードや `spawn_blocking` 内) から削除完了を待ちたい場合は `rm_blocking()` を使う (`block_on` を使わないため Runtime 内から呼んでも deadlock しない)。明示 `rm()` / `rm_blocking()` は `TESTCONTAINERS_COMMAND=keep` でも削除する (Drop の `keep` ゲートとは非対称)
-- `TESTCONTAINERS_COMMAND=keep` のときは Drop で削除しない (調査用に残す)
-- `stop()` は LogConsumer 配信を止める。明示的な `rm()` を呼ばなくても Drop で削除される (`keep` 除く)
-- `watchdog` feature (macOS): 外部 reaper プロセス方式。テストプロセスが SIGKILL / SIGSEGV で死んでも pipe EOF を検知して登録済みコンテナを `container rm --force` する。`keep` 指定時は登録しない
+- 削除の完了待ち、または成否の `Result` が必要なら明示 `rm()` を使う (async は `rm().await`、sync は `rm()`)。同期コンテキスト (Runtime 内の Drop ガードや `spawn_blocking` 内) から削除完了を待ちたい場合は `rm_blocking()` を使う (`block_on` を使わないため Runtime 内から呼んでも deadlock しない)。明示 `rm()` / `rm_blocking()` は `SHIGUREDO_CONTAINER_COMMAND=keep` でも削除する
+- `SHIGUREDO_CONTAINER_COMMAND=keep` のときは Drop で削除しない (調査用に残す)
+- `stop()` は LogConsumer 配信を止める。明示的な `rm()` を呼ばなくても Drop で削除される (`SHIGUREDO_CONTAINER_COMMAND=keep` のときを除く)
+- `watchdog` feature (macOS): 外部 reaper プロセス方式。テストプロセスが SIGKILL / SIGSEGV で死んでも pipe EOF を検知して登録済みコンテナを `container rm --force` する。`SHIGUREDO_CONTAINER_COMMAND=keep` 指定時は登録しない
 
 ## 環境変数
 
 | 変数 | 説明 |
 |:--|:--|
-| `TESTCONTAINERS_COMMAND` | `keep` で Drop 時の削除を抑止 (既定は `remove`) |
+| `SHIGUREDO_CONTAINER_COMMAND` | `keep` で Drop 時の削除を抑止 (既定は `remove`。明示的な削除は行える) |
 | `RUN_HOST_NETWORK_TESTS` | 本リポジトリの統合テスト用。`1` でホスト→コンテナ接続依存のテストを有効化 |
+| `CONTAINER_TEST_KERNEL_PATH` | 本リポジトリの統合テスト用。カスタムカーネルの絶対パスを指定すると `with_kernel` のテストを実行する (未設定ならスキップ。netem 入りのカーネルを指定すること) |
 
 ## エラー型
 
@@ -290,11 +296,12 @@ let container = GenericImage::new("nginx", "latest")
 - **macOS の Local Network Privacy (LNP)**: `HttpWaitStrategy` や published port への接続は macOS 15+ の LNP にブロックされ得る。LNP は TCC / MDM で事前付与できない。CI ではコンテナ IP 直結テストを基本とし、published port 依存テストは許可済み環境でのみ実行する
 - **macOS の published port の大容量転送**: Apple container のポートフォワーダー (`container-runtime-linux`) は、サーバー → クライアント方向の大容量レスポンスを遅い消費者に対して途中で切断し得る (切断は EOF (FIN) として観測され、不完全なレスポンスが正常な EOF として受信される)。大容量レスポンスを扱う場合は、published port ではなくコンテナ IP 直結 (`ContainerAsync::get_bridge_ip_address` で取得した IP へ直接接続) を使うこと。直結も LNP 未許可の環境では接続がブロックされ得る。消費者側の読み間隔を詰めても安全なサイズ域は環境依存であり保証できない
 - **blocking の再入 deadlock**: `LogConsumer` コールバック内や既存の tokio ランタイムコンテキストから `SyncRunner::start` 等の同期 API を呼ぶと共有 Runtime への再入で deadlock する。ライブラリは再入を検出して即エラーにする。共有 Runtime 内から `spawn_blocking` したスレッドでも安全側に倒して再入エラーになる。同期ログリーダー (`Container::stdout` / `stderr`) はコールバック内で取得すると読み取り時に `io::Error` を返すが、コールバック外で取得済みのリーダーをコールバック内で読むケースは検出しない。共有 Runtime ワーカースレッド上で最後の同期 `Container` を drop するとハングし得る既知の限界もある
-- **Linux の残ギャップ**: `with_ssh` / `with_masked_paths` / `with_readonly_paths` とネットワークの自動作成・自動削除が未対応。詳細は `docs/TESTCONTAINERS.md` 参照
+- **Linux の残ギャップ**: `with_ssh` / `with_masked_paths` / `with_readonly_paths` / `with_kernel` とネットワークの自動作成・自動削除が未対応。詳細は `docs/TESTCONTAINERS.md` 参照
+- **macOS のネットワークエイリアス**: XPC 経由では既定 DNS ドメインが補完されないため、完全修飾名 (または先頭 `.` のサブツリー名) を指定する。エイリアスはホスト側のコンテナ DNS サーバー (`127.0.0.1:2053`) で解決され、コンテナ間では解決されない。ホストのリゾルバから引くには `container system dns create <domain>` (要 sudo) でドメインを登録する。Linux は user-defined network が必要で、未指定・`bridge` / `host` / `none` は start 時に明示エラーになる
 - **イメージビルド未対応**: `GenericBuildableImage` / `BuildableImage` 等の build 系 API は無い
 - **reuse 未対応**: `reusable-containers` 相当の feature・型は無い
 - **本家との型不整合**: `CopyFromContainerError::UnsupportedEntry` は `&'static str` (本家 `tokio_tar::EntryType`)、`WaitLogError::EndOfStream` は `Vec<u8>` (本家 `Vec<Bytes>`)、`WaitContainerError::Unhealthy` は `Unhealthy(String)` (本家はユニットバリアント)。いずれも依存最小方針による意図的差分
 
 ## 参考資料
 
-- 本家 testcontainers-rs との API 対応表 (参考値: 判定対象 394 API 程度の一覧): `docs/TESTCONTAINERS.md`
+- 本家 testcontainers-rs との API 対応表 (参考値: 判定対象 445 API 程度の一覧): `docs/TESTCONTAINERS.md`

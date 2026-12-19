@@ -1,6 +1,6 @@
 //! watchdog — テストプロセスがクラッシュした際の孤立コンテナ掃除。
 //!
-//! 本家 0.27 の `watchdog` feature はシグナルハンドラ方式だが、SIGKILL や
+//! 本家 0.29 の `watchdog` feature はシグナルハンドラ方式だが、SIGKILL や
 //! SIGSEGV によるクラッシュでは動かない。shiguredo は外部 reaper プロセス方式を採る:
 //! 起動したコンテナ ID を pipe 経由で reaper (`/bin/sh`) に登録し、reaper は
 //! stdin の EOF (親プロセスの死。シグナル種別を問わず必ず起きる) を検知したら
@@ -33,6 +33,10 @@ done
 "#;
 
 /// reaper の stdin。初期化時は spawn せず、`register` 経路でのみ起動する。
+///
+/// `register` は任意のスレッドから呼ばれるため、spawn / respawn で差し替わる stdin を
+/// 共有する必要がある。登録は同期関数であり、専用タスクへ操作を依頼すると呼び出し側で
+/// 完了待ちが別途必要になるため、書き込み中の短時間だけロックする Mutex で保護する。
 static REAPER: OnceLock<Mutex<Option<std::process::ChildStdin>>> = OnceLock::new();
 
 /// spawn / respawn の失敗回数。

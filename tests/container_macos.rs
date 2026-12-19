@@ -42,6 +42,45 @@ fn skip_unless_rosetta() -> bool {
     }
 }
 
+/// カスタムカーネルを指定するテストで使うカーネルパスを返す。未設定なら `None`。
+///
+/// 環境変数 `CONTAINER_TEST_KERNEL_PATH` に絶対パスが設定されているときだけ実行する
+/// (値が `1` かどうかは見ず、値の有無と絶対性で判定する)。既定カーネルは
+/// tc (netem / htb / u32) 非搭載のため、カスタムカーネルには netem 入りのものを指定する。
+#[cfg(target_os = "macos")]
+fn custom_kernel_path() -> Option<std::path::PathBuf> {
+    match std::env::var_os("CONTAINER_TEST_KERNEL_PATH") {
+        Some(value) if std::path::Path::new(&value).is_absolute() => {
+            Some(std::path::PathBuf::from(value))
+        }
+        _ => {
+            eprintln!(
+                "スキップ: カスタムカーネルは CONTAINER_TEST_KERNEL_PATH に絶対パスで指定すること"
+            );
+            None
+        }
+    }
+}
+
+/// container DNS サーバー (127.0.0.1:2053) に A クエリを送り、A レコードを返す。
+///
+/// network alias の解決確認に使う。`dig` は macOS 標準の BIND ユーティリティで、
+/// `+short` は A レコードのアドレスだけを 1 行ずつ返す。名前が存在しない場合は
+/// 空文字列になる。DNS サーバー自体に到達できない場合は `None` を返す。
+#[cfg(target_os = "macos")]
+fn resolve_container_dns_a(name: &str) -> Option<std::net::IpAddr> {
+    let output = std::process::Command::new("dig")
+        .args(["@127.0.0.1", "-p", "2053", name, "A", "+short"])
+        .output()
+        .expect("dig の実行に失敗した");
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.trim().parse().ok())
+}
+
 #[cfg(target_os = "macos")]
 mod test_container_macos {
     use std::borrow::Cow;
@@ -538,8 +577,8 @@ mod test_container_macos {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+            shiguredo_container::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -736,11 +775,11 @@ mod test_container_xpc {
     use std::time::Duration;
 
     use shiguredo_container::{
-        GenericImage, ImageExt,
+        Error, GenericImage, ImageExt,
         core::{
             ExecCommand, ExtraHost, WaitFor,
             copy::CopyTargetOptions,
-            error::{WaitContainerError, WaitLogError},
+            error::{ClientError, WaitContainerError, WaitLogError},
             logs::LogFrame,
         },
         runners::AsyncRunner,
@@ -834,7 +873,7 @@ mod test_container_xpc {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
-        // 本家 0.27 と同じく PathBuf 宛のコピーは () を返す。
+        // 本家 0.28 と同じく PathBuf 宛のコピーは () を返す。
         container
             .copy_file_from("/etc/os-release", temp_path.clone())
             .await
@@ -1214,6 +1253,8 @@ mod test_container_xpc {
 
         let container = GenericImage::new("alpine", "latest")
             .with_copy_to("/data/from-data.txt", b"hello from data".to_vec())
+            .with_copy_to("/data/from-static-str.txt", "hello from static str")
+            .with_copy_to("/data/from-static-bytes.txt", b"hello from static bytes")
             .with_cmd(["sleep", "30"])
             .start()
             .await
@@ -1234,6 +1275,25 @@ mod test_container_xpc {
                 .expect("確認コマンドの終了コード取得に失敗した"),
             Some(0),
             "Data ソースの内容がコンテナ内で読めること"
+        );
+
+        // 0.29 で追加された静的文字列・静的バイト列からのコピーができること。
+        let result = container
+            .exec(ExecCommand::new([
+                "sh",
+                "-c",
+                "[ \"$(cat /data/from-static-str.txt)\" = \"hello from static str\" ] && \
+                 [ \"$(cat /data/from-static-bytes.txt)\" = \"hello from static bytes\" ]",
+            ]))
+            .await
+            .expect("静的ソースの確認コマンドに失敗した");
+        assert_eq!(
+            result
+                .exit_code()
+                .await
+                .expect("確認コマンドの終了コード取得に失敗した"),
+            Some(0),
+            "静的文字列・静的バイト列の内容がコンテナ内で読めること"
         );
 
         container
@@ -2027,6 +2087,302 @@ mod test_container_xpc {
         let _ = std::process::Command::new("container")
             .args(["network", "delete", net_name])
             .output();
+    }
+
+    /// ネットワークエイリアスが container DNS サーバーで解決されること。
+    ///
+    /// Apple container 1.6.0 の `AttachmentOptions.aliases` を XPC 経由で送り、
+    /// ホスト側 DNS サーバー (127.0.0.1:2053) で完全修飾名とサブツリー名が
+    /// コンテナ IP に解決されることを確認する。サブツリー名の base は
+    /// hostname が所有するため、`with_hostname` と組み合わせて検証する。
+    #[tokio::test]
+    async fn xpc_alpine_with_network_aliases_resolves_from_host_dns() {
+        if super::helpers::skip_if_ci() {
+            return;
+        }
+
+        // 並列実行で衝突しないよう、pid とナノ秒を含む一意な DNS 名にする。
+        let unique = format!(
+            "api-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("UNIX_EPOCH 以降の時刻であること")
+                .as_nanos()
+        );
+        let hostname = format!("{unique}.test");
+        let exact_alias = format!("{unique}-alias.test");
+        let subtree_base = format!(".{unique}.test");
+        let subtree_query = format!("node.{unique}.test");
+
+        let container = GenericImage::new("alpine", "latest")
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .with_hostname(&hostname)
+            .with_network_alias(&exact_alias)
+            .with_network_alias(&subtree_base)
+            .start()
+            .await
+            .expect("ネットワークエイリアス付き alpine コンテナの起動に失敗した");
+
+        let bridge_ip = container
+            .get_bridge_ip_address()
+            .await
+            .expect("ブリッジ IP アドレスの取得に失敗した");
+
+        // hostname 自体が解決できることを先に確認する (比較の基準)。
+        assert_eq!(
+            super::resolve_container_dns_a(&hostname),
+            Some(bridge_ip),
+            "hostname {hostname} がコンテナ IP に解決されること"
+        );
+
+        // 完全修飾のエイリアスが解決できること。
+        assert_eq!(
+            super::resolve_container_dns_a(&exact_alias),
+            Some(bridge_ip),
+            "完全修飾エイリアス {exact_alias} がコンテナ IP に解決されること"
+        );
+
+        // サブツリーエイリアス (.{unique}.test) が配下の名前を解決できること。
+        assert_eq!(
+            super::resolve_container_dns_a(&subtree_query),
+            Some(bridge_ip),
+            "サブツリーエイリアス配下の {subtree_query} がコンテナ IP に解決されること"
+        );
+
+        container
+            .stop_with_timeout(Some(0))
+            .await
+            .expect("コンテナの停止に失敗した");
+        container.rm().await.expect("コンテナの削除に失敗した");
+
+        // コンテナ削除後はエイリアスが解放されること。DNS の解放は非同期なので
+        // 少し待ちながら確認する。
+        let mut released = false;
+        for _ in 0..10 {
+            if super::resolve_container_dns_a(&exact_alias).is_none() {
+                released = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        assert!(
+            released,
+            "コンテナ削除後にエイリアス {exact_alias} が解決されなくなること"
+        );
+    }
+
+    /// 0.29 の `NetworkAttachment`: `(network, aliases)` タプルと `add_network` で
+    /// 複数ネットワークに接続し、ネットワークごとのエイリアスがホスト側 DNS で
+    /// 解決されること。
+    #[tokio::test]
+    async fn xpc_multiple_network_attachments_with_aliases() {
+        if super::helpers::skip_if_ci() {
+            return;
+        }
+
+        let unique = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("UNIX_EPOCH 以降の時刻であること")
+                .as_nanos()
+        );
+        let net1 = format!("shiguredo-net1-{unique}");
+        let net2 = format!("shiguredo-net2-{unique}");
+        let alias1 = format!("api-{unique}.test");
+        let alias2 = format!("db-{unique}.test");
+
+        for net in [&net1, &net2] {
+            let output = std::process::Command::new("container")
+                .args(["network", "create", net])
+                .output()
+                .expect("container network create の実行に失敗した");
+            assert!(
+                output.status.success(),
+                "テスト用ネットワーク {net} の作成に失敗した: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        let container = GenericImage::new("alpine", "latest")
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .with_network((net1.as_str(), [alias1.as_str()]))
+            .add_network((net2.as_str(), [alias2.as_str()]))
+            .start()
+            .await
+            .expect("複数ネットワーク添付の alpine コンテナ起動に失敗した");
+
+        assert!(
+            super::resolve_container_dns_a(&alias1).is_some(),
+            "1 つ目のネットワークのエイリアス {alias1} が解決できること"
+        );
+        assert!(
+            super::resolve_container_dns_a(&alias2).is_some(),
+            "2 つ目のネットワークのエイリアス {alias2} が解決できること"
+        );
+
+        // container list の configuration.networks に 2 添付が入っていること。
+        let output = std::process::Command::new("container")
+            .args(["list", "--format", "json"])
+            .output()
+            .expect("container list の実行に失敗した");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let parsed =
+            nojson::RawJson::parse(&text).expect("container list の JSON をパースできること");
+        let arr = parsed.value().to_array().expect("JSON が配列であること");
+        let mut matched_networks: Option<Vec<String>> = None;
+        for item in arr {
+            let Some(config) = item
+                .to_member("configuration")
+                .ok()
+                .and_then(|m| m.required().ok())
+            else {
+                continue;
+            };
+            let id = config
+                .to_member("id")
+                .ok()
+                .and_then(|m| m.required().ok())
+                .and_then(|v| TryInto::<String>::try_into(v).ok());
+            if id.as_deref() != Some(container.id()) {
+                continue;
+            }
+            let networks = config
+                .to_member("networks")
+                .ok()
+                .and_then(|m| m.required().ok())
+                .and_then(|v| v.to_array().ok())
+                .expect("configuration.networks が配列であること");
+            matched_networks = Some(
+                networks
+                    .filter_map(|network| {
+                        network
+                            .to_member("network")
+                            .ok()?
+                            .required()
+                            .ok()?
+                            .try_into()
+                            .ok()
+                    })
+                    .collect(),
+            );
+        }
+        assert_eq!(
+            matched_networks,
+            Some(vec![net1.clone(), net2.clone()]),
+            "configuration.networks に 2 つの添付が設定順で入ること"
+        );
+
+        container
+            .stop_with_timeout(Some(0))
+            .await
+            .expect("コンテナの停止に失敗した");
+        container.rm().await.expect("コンテナの削除に失敗した");
+
+        // ネットワークを削除する。コンテナ削除が非同期に完了するため少し待つ。
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for net in [&net1, &net2] {
+            let _ = std::process::Command::new("container")
+                .args(["network", "delete", net])
+                .output();
+        }
+    }
+
+    /// `with_digest` と `with_tag_and_digest` でイメージを起動できること。
+    #[tokio::test]
+    async fn xpc_with_digest_and_tag_and_digest() {
+        if super::helpers::skip_if_ci() {
+            return;
+        }
+
+        // alpine:latest の digest を CLI の inspect 出力から取得する。
+        let inspect = std::process::Command::new("container")
+            .args(["image", "inspect", "alpine:latest"])
+            .output()
+            .expect("container image inspect の実行に失敗した");
+        assert!(
+            inspect.status.success(),
+            "alpine:latest の inspect に失敗した: {}",
+            String::from_utf8_lossy(&inspect.stderr)
+        );
+        let inspect_text = String::from_utf8_lossy(&inspect.stdout);
+        let parsed = nojson::RawJson::parse(&inspect_text)
+            .expect("image inspect の JSON をパースできること");
+        let digest: String = parsed
+            .value()
+            .to_array()
+            .expect("image inspect の JSON が配列であること")
+            .next()
+            .expect("image inspect の JSON に要素があること")
+            .to_member("configuration")
+            .ok()
+            .and_then(|m| m.required().ok())
+            .and_then(|configuration| configuration.to_member("descriptor").ok())
+            .and_then(|m| m.required().ok())
+            .and_then(|descriptor| descriptor.to_member("digest").ok())
+            .and_then(|m| m.required().ok())
+            .and_then(|v| TryInto::<String>::try_into(v).ok())
+            .expect("image inspect の JSON に digest があること");
+        assert!(
+            digest.starts_with("sha256:"),
+            "取得した digest が sha256 であること: {digest}"
+        );
+
+        let with_digest = GenericImage::new("alpine", "latest")
+            .with_digest(digest.clone())
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .start()
+            .await
+            .expect("with_digest での alpine 起動に失敗した");
+        let result = with_digest
+            .exec(ExecCommand::new(["true"]))
+            .await
+            .expect("with_digest で起動したコンテナの exec に失敗した");
+        assert_eq!(
+            result
+                .exit_code()
+                .await
+                .expect("終了コードの取得に失敗した"),
+            Some(0),
+            "with_digest で起動したコンテナがコマンドを実行できること"
+        );
+        with_digest
+            .stop_with_timeout(Some(0))
+            .await
+            .expect("with_digest のコンテナ停止に失敗した");
+        with_digest
+            .rm()
+            .await
+            .expect("with_digest のコンテナ削除に失敗した");
+
+        let with_tag_and_digest = GenericImage::new("alpine", "latest")
+            .with_tag_and_digest("latest", digest)
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .start()
+            .await
+            .expect("with_tag_and_digest での alpine 起動に失敗した");
+        let result = with_tag_and_digest
+            .exec(ExecCommand::new(["true"]))
+            .await
+            .expect("with_tag_and_digest で起動したコンテナの exec に失敗した");
+        assert_eq!(
+            result
+                .exit_code()
+                .await
+                .expect("終了コードの取得に失敗した"),
+            Some(0),
+            "with_tag_and_digest で起動したコンテナがコマンドを実行できること"
+        );
+        with_tag_and_digest
+            .stop_with_timeout(Some(0))
+            .await
+            .expect("with_tag_and_digest のコンテナ停止に失敗した");
+        with_tag_and_digest
+            .rm()
+            .await
+            .expect("with_tag_and_digest のコンテナ削除に失敗した");
     }
 
     #[tokio::test]
@@ -2831,6 +3187,163 @@ mod test_container_xpc {
             );
         }
     }
+
+    /// 起動済みコンテナのカーネルで netem が有効であることを検証する。
+    ///
+    /// 既定カーネルは tc (netem / htb / u32) 非搭載なので、これが通れば指定したカスタム
+    /// カーネルで起動したことになる。既定カーネルでも `# CONFIG_NET_SCH_NETEM is not set`
+    /// として文字列自体は `/proc/config.gz` に現れるため、有無ではなく値で判定する。
+    async fn assert_netem_enabled(container: &shiguredo_container::ContainerAsync<GenericImage>) {
+        // netem が有効 (組み込み or モジュール) なら 1 行一致する。既定カーネルは 0 行になる。
+        // `/proc/config.gz` 自体が無いカーネル (CONFIG_IKCONFIG_PROC 無効) は判定不能なので、
+        // netem 無効とは別のメッセージで落とす。
+        let mut result = container
+            .exec(ExecCommand::new([
+                "sh",
+                "-c",
+                "if [ ! -r /proc/config.gz ]; then echo no-config-gz; \
+                 else zcat /proc/config.gz | grep -cE '^CONFIG_NET_SCH_NETEM=(y|m)'; fi",
+            ]))
+            .await
+            .expect("カーネル config の取得に失敗した");
+        let stdout = result
+            .stdout_to_vec()
+            .await
+            .expect("stdout の取得に失敗した");
+        let stdout = String::from_utf8_lossy(&stdout).trim().to_string();
+        assert_ne!(
+            stdout, "no-config-gz",
+            "カーネルが /proc/config.gz を持たず netem の有無を判定できない"
+        );
+        assert_eq!(
+            stdout, "1",
+            "指定したカーネルで netem が有効であること (既定カーネルでは無効)"
+        );
+    }
+
+    /// `with_kernel` に指定したカスタムカーネルでコンテナが起動すること。
+    ///
+    /// カーネルは環境変数 `CONTAINER_TEST_KERNEL_PATH` の絶対パスで指定し、未設定なら
+    /// スキップする。指定が効いたことは `assert_netem_enabled` の判定で確認する
+    /// (既定カーネルを指すだけの空テストにしないこと)。
+    #[tokio::test]
+    async fn xpc_custom_kernel_is_used_for_boot() {
+        if super::helpers::skip_if_ci() {
+            return;
+        }
+        let Some(kernel_path) = super::custom_kernel_path() else {
+            return;
+        };
+
+        let container = GenericImage::new("alpine", "latest")
+            .with_kernel(&kernel_path)
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .start()
+            .await
+            .expect("カスタムカーネルでのコンテナ起動に失敗した");
+
+        assert_netem_enabled(&container).await;
+
+        container.rm().await.expect("コンテナの削除に失敗した");
+    }
+
+    /// 特殊文字 (空白・`#`・非 ASCII) を含むカーネルパスでも起動できること。
+    ///
+    /// `with_kernel` の `path` はパーセントエンコードした file URL で apiserver へ渡すため、
+    /// apiserver がそれを復号してカーネル実体を開けることを実機で確認する。カーネル実体の
+    /// コピーを避けるため symlink で指定する (既定カーネルも symlink で運用されている)。
+    #[tokio::test]
+    async fn xpc_custom_kernel_path_with_special_characters_is_used_for_boot() {
+        if super::helpers::skip_if_ci() {
+            return;
+        }
+        let Some(kernel_path) = super::custom_kernel_path() else {
+            return;
+        };
+
+        // ディレクトリ名に空白・`#`・非 ASCII を含める。並列実行で衝突しないよう
+        // pid とナノ秒で一意にする (残骸があっても張り替える)。
+        let dir = std::env::temp_dir().join(format!(
+            "shiguredo container テスト #1 {} {}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("UNIX_EPOCH 以降の時刻であること")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("一時ディレクトリの作成に失敗した");
+        let link = dir.join("vmlinux");
+        std::os::unix::fs::symlink(&kernel_path, &link).expect("カーネルの symlink 作成に失敗した");
+
+        let container = GenericImage::new("alpine", "latest")
+            .with_kernel(&link)
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .start()
+            .await
+            .expect("特殊文字を含むカーネルパスでのコンテナ起動に失敗した");
+
+        assert_netem_enabled(&container).await;
+
+        container.rm().await.expect("コンテナの削除に失敗した");
+
+        std::fs::remove_file(&link).expect("symlink の削除に失敗した");
+        std::fs::remove_dir(&dir).expect("一時ディレクトリの削除に失敗した");
+    }
+
+    /// 不正なカーネルパスが start 時に明示エラーになること。
+    ///
+    /// 相対パス・存在しないパス・ディレクトリ・非 UTF-8 パスのいずれも、pull / resolve より前に
+    /// `ClientError::Configuration` になる。検証が pull より先に走ることを実証するため、
+    /// 存在しないイメージ名を使う (検証が pull より後に移動するとこのテストは落ちる)。
+    /// apiserver への接続を伴わないため、ランタイム無しでも検証できる。
+    /// 期待メッセージまで見るのは、どの検証で落ちたかを区別するため
+    /// (存在しないパスも非 UTF-8 も同じ variant になる)。
+    #[tokio::test]
+    async fn xpc_invalid_kernel_path_is_rejected() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = std::env::temp_dir();
+        let cases = [
+            (
+                "相対パス",
+                std::path::PathBuf::from("vmlinux"),
+                "must be absolute",
+            ),
+            (
+                "存在しないパス",
+                dir.join("shiguredo-container-no-such-vmlinux"),
+                "is not a file",
+            ),
+            ("ディレクトリ", dir.clone(), "is not a file"),
+            // XPC は Swift の String 経由でパスを渡すため、非 UTF-8 は載せられない。
+            (
+                "非 UTF-8 パス",
+                std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![
+                    b'/', 0x2f, 0xff, 0xfe,
+                ])),
+                "not valid UTF-8",
+            ),
+        ];
+
+        for (case, path, expected) in cases {
+            let err = GenericImage::new("shiguredo/no-such-image", "latest")
+                .with_kernel(&path)
+                .with_cmd(["sleep", "30"])
+                .start()
+                .await
+                .expect_err("不正なカーネルパスは start で拒否されること");
+
+            assert!(
+                matches!(err, Error::Client(ClientError::Configuration(_))),
+                "{case} は ClientError::Configuration になること: {err:?}"
+            );
+            let message = err.to_string();
+            assert!(
+                message.contains("kernel path") && message.contains(expected),
+                "{case} のエラーに kernel path と {expected} が含まれること: {message}"
+            );
+        }
+    }
 }
 
 #[cfg(all(target_os = "macos", feature = "blocking"))]
@@ -3597,8 +4110,8 @@ mod test_exec_after_start {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+            shiguredo_container::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -3624,8 +4137,8 @@ mod test_exec_after_start {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+            shiguredo_container::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -3651,8 +4164,8 @@ mod test_exec_after_start {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+            shiguredo_container::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -3774,8 +4287,8 @@ mod test_container_restart {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+            shiguredo_container::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<WaitFor> {

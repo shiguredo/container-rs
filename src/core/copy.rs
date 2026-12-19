@@ -1,4 +1,4 @@
-//! コンテナへのファイルコピー関連。元の 0.27 の `core::copy` と同一シグネチャ。
+//! コンテナへのファイルコピー関連。元の 0.29 の `core::copy` のサブセット。
 //!
 //! macOS (XPC) では `CopyToContainer` の tar 構築は未実装。`AsyncRunner::start` の
 //! `copy_to_sources` 処理で XPC の `containerCopyIn` を呼ぶが、tar 経由ではなく
@@ -9,7 +9,8 @@
 //! start_process 後（起動前投入の公開契約は Linux のみ）。詳細は
 //! `ImageExt::with_copy_to` を参照すること。
 
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 /// コピー元データソース。
 #[derive(Debug, Clone)]
@@ -17,7 +18,13 @@ pub enum CopyDataSource {
     /// ホスト上のファイルパス。
     File(PathBuf),
     /// メモリ上のバイト列。
-    Data(Vec<u8>),
+    Data(Cow<'static, [u8]>),
+}
+
+impl From<&Path> for CopyDataSource {
+    fn from(p: &Path) -> Self {
+        CopyDataSource::File(p.to_path_buf())
+    }
 }
 
 impl From<PathBuf> for CopyDataSource {
@@ -28,13 +35,37 @@ impl From<PathBuf> for CopyDataSource {
 
 impl From<Vec<u8>> for CopyDataSource {
     fn from(b: Vec<u8>) -> Self {
-        CopyDataSource::Data(b)
+        CopyDataSource::Data(Cow::Owned(b))
+    }
+}
+
+impl From<String> for CopyDataSource {
+    fn from(value: String) -> Self {
+        CopyDataSource::Data(Cow::Owned(value.into_bytes()))
+    }
+}
+
+impl From<&'static [u8]> for CopyDataSource {
+    fn from(value: &'static [u8]) -> Self {
+        CopyDataSource::Data(Cow::Borrowed(value))
+    }
+}
+
+impl<const N: usize> From<&'static [u8; N]> for CopyDataSource {
+    fn from(value: &'static [u8; N]) -> Self {
+        CopyDataSource::Data(Cow::Borrowed(value))
+    }
+}
+
+impl From<&'static str> for CopyDataSource {
+    fn from(value: &'static str) -> Self {
+        CopyDataSource::Data(Cow::Borrowed(value.as_bytes()))
     }
 }
 
 /// コピー先のファイルオプション。
 ///
-/// 本家 testcontainers-rs 0.27 と同じフィールドを持つ。
+/// 本家 testcontainers-rs 0.29 と同じフィールドを持つ。
 /// macOS (Apple container XPC) では `containerCopyIn` が `fileMode` のみを受け付けるため、
 /// `mode` のみが反映され、`uid` / `gid` は反映できない。
 #[derive(Debug, Clone)]

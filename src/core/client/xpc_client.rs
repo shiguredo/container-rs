@@ -17,6 +17,7 @@ use nojson::DisplayJson;
 use crate::core::{
     client::ContainerSnapshot,
     error::{ClientError, Result},
+    image::{ImageReference, ImageSelection},
     ports::{ContainerPort, Ports},
 };
 use crate::xpc::{self, IMAGE_SERVICE, KeyValue, SERVICE_NAME, XpcConn, id_key, j, k, s};
@@ -544,8 +545,8 @@ impl XpcClient {
     }
 
     /// イメージの descriptor を解決する。
-    pub(crate) async fn resolve_image_descriptor(&self, image: &str) -> Result<String> {
-        let image = image.to_string();
+    pub(crate) async fn resolve_image_descriptor(&self, image: &ImageReference) -> Result<String> {
+        let image = image.clone();
         call(IMAGE_SERVICE, move |conn| {
             let reply = conn.send("imageList", &[])?;
             let data = reply.data(&k("imageDescriptions")).unwrap_or_default();
@@ -580,7 +581,8 @@ impl XpcClient {
     /// `container_cfg` は呼び出し側が構築した DisplayJson ペイロード
     /// (典型的には `container_cfg::ContainerCfg`)。シリアライズ (`j`) は
     /// `spawn_blocking` の前に行い、閉包へはバイト列だけを move する。
-    /// `kernel` は `get_default_kernel` の戻り値。
+    /// `kernel` は `get_default_kernel` または `kernel_json` の戻り値 (containerization の
+    /// `Kernel` JSON)。
     pub(crate) async fn create_container(
         &self,
         container_cfg: &impl DisplayJson,
@@ -819,9 +821,13 @@ pub(crate) fn normalize_image_reference(image: &str) -> String {
 /// - 空データ / 一致無し → `ImageNotFound`
 /// - 非 UTF-8・パース失敗・非配列 → `Json`
 /// - 参照一致だが `descriptor` 欠落 → `Other` (後続エントリは探さない)
-fn match_image_descriptor(data: &[u8], image: &str) -> std::result::Result<String, ClientError> {
+fn match_image_descriptor(
+    data: &[u8],
+    image: &ImageReference,
+) -> std::result::Result<String, ClientError> {
+    let image_display = image.to_string();
     if data.is_empty() {
-        return Err(ClientError::ImageNotFound(image.to_string()));
+        return Err(ClientError::ImageNotFound(image_display));
     }
 
     let text = std::str::from_utf8(data)
@@ -832,10 +838,15 @@ fn match_image_descriptor(data: &[u8], image: &str) -> std::result::Result<Strin
         .to_array()
         .map_err(|e| ClientError::Json(e.to_string()))?;
 
-    let docker_ref = normalize_image_reference(image);
+    // tag@digest の指定では、Apple container の imageList が名前とダイジェストの
+    // 組ではなく name:tag と name@digest の 2 エントリを返す。ダイジェストで
+    // 選んだ内容を確実に拾うため、name@digest を先に照合する。
+    let candidates = image_lookup_candidates(image);
     for item in arr {
         let ref_str = xpc::member_opt_string(&item, "reference");
-        let matched = ref_str.as_deref() == Some(image) || ref_str.as_deref() == Some(&docker_ref);
+        let matched = ref_str
+            .as_deref()
+            .is_some_and(|reference| candidates.iter().any(|candidate| candidate == reference));
         if !matched {
             continue;
         }
@@ -843,13 +854,31 @@ fn match_image_descriptor(data: &[u8], image: &str) -> std::result::Result<Strin
             Ok(desc) => return Ok(desc.extract().text().to_string()),
             Err(_) => {
                 return Err(ClientError::Other(format!(
-                    "image {image}: matched reference but descriptor is missing"
+                    "image {image_display}: matched reference but descriptor is missing"
                 )));
             }
         }
     }
 
-    Err(ClientError::ImageNotFound(image.to_string()))
+    Err(ClientError::ImageNotFound(image_display))
+}
+
+/// `imageList` の `reference` と照合する候補文字列を返す。
+///
+/// 通常は渡された参照と正規化後の参照の 2 つ。tag@digest の指定では
+/// ダイジェストだけで選んだ `name@digest` を先頭に加える。
+fn image_lookup_candidates(image: &ImageReference) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if matches!(image.selection(), ImageSelection::TagAndDigest { .. })
+        && let Some(digest_ref) = image.digest_reference()
+    {
+        candidates.push(normalize_image_reference(&digest_ref));
+        candidates.push(digest_ref);
+    }
+    let descriptor = image.to_string();
+    candidates.push(normalize_image_reference(&descriptor));
+    candidates.push(descriptor);
+    candidates
 }
 
 /// pipe(2) を作り、(読み取り端, 書き込み端) を所有権付きの `File` で返す。
@@ -1164,9 +1193,21 @@ fn parse_published_ports(item: &nojson::RawJsonValue<'_, '_>) -> Ports {
             );
             continue;
         }
+        // hostAddress を解決できない応答は採用しない (Docker の Ports 解析と同じ扱い)。
+        let Ok(host_address) = host_address.parse::<std::net::IpAddr>() else {
+            tracing::debug!(
+                "skipping published port with invalid hostAddress: host_port={host_port}, \
+                 container_port={container_port}"
+            );
+            continue;
+        };
         // hostAddress のアドレスファミリで IPv4 / IPv6 マッピングを分ける。
         // (以前は全部 IPv4 側に入り、ipv6_mapping は永遠に空だった)
-        if host_address.parse::<std::net::Ipv6Addr>().is_ok() {
+        ports.add_binding(
+            container_port,
+            std::net::SocketAddr::new(host_address, host_port),
+        );
+        if host_address.is_ipv6() {
             ports.add_ipv6_mapping(container_port, host_port);
         } else {
             ports.add_mapping(container_port, host_port);
@@ -1215,14 +1256,147 @@ impl DisplayJson for Platform {
     }
 }
 
+/// `ContainerizationOCI.Platform` 相当の値。
+///
+/// `oci_platform_json` と `Kernel` JSON の `platform` で共用し、
+/// イメージとカーネルでプラットフォーム表記がずれないようにする。
+fn oci_platform(architecture: &str) -> Platform {
+    Platform {
+        os: "linux".into(),
+        architecture: architecture.into(),
+    }
+}
+
 /// `ContainerizationOCI.Platform` 相当の JSON バイト列を組み立てる。
 ///
 /// `imagePull` の `ociPlatform` と `getDefaultKernel` の `systemPlatform` で共用する。
 fn oci_platform_json(architecture: &str) -> Vec<u8> {
-    j(&Platform {
-        os: "linux".into(),
-        architecture: architecture.into(),
+    j(&oci_platform(architecture))
+}
+
+/// `Kernel.commandLine` の既定カーネル引数。
+///
+/// containerization の `Kernel.CommandLine(debug: false, panic: 0)` と同じ値。ランタイム側の
+/// 既定の写しなので、Apple container を更新したら差分を確認して追随すること
+/// (既定カーネル経路は `getDefaultKernel` の応答をそのまま使うため追随不要)。
+const DEFAULT_KERNEL_ARGS: [&str; 3] = ["console=hvc0", "tsc=reliable", "panic=0"];
+
+/// containerization の `Kernel` 構造体に相当する JSON。
+struct KernelCfg {
+    /// カーネル実体の file URL 文字列。
+    path: String,
+    /// カーネルのプラットフォーム。
+    platform: Platform,
+    /// カーネルと init プロセスのコマンドライン。
+    command_line: KernelCommandLine,
+}
+impl DisplayJson for KernelCfg {
+    fn fmt(&self, f: &mut nojson::JsonFormatter) -> std::fmt::Result {
+        f.object(|f| {
+            f.member("path", &self.path)?;
+            f.member("platform", &self.platform)?;
+            f.member("commandLine", &self.command_line)
+        })
+    }
+}
+
+/// containerization の `Kernel.CommandLine` 構造体に相当する JSON。
+///
+/// `init_args` は現状のランタイム既定 (空) の写しで、これも更新時に追随が必要になる。
+struct KernelCommandLine {
+    /// カーネルに渡す引数。
+    kernel_args: Vec<String>,
+    /// init プロセスに渡す引数。
+    init_args: Vec<String>,
+}
+impl DisplayJson for KernelCommandLine {
+    fn fmt(&self, f: &mut nojson::JsonFormatter) -> std::fmt::Result {
+        f.object(|f| {
+            f.member("kernelArgs", &self.kernel_args)?;
+            f.member("initArgs", &self.init_args)
+        })
+    }
+}
+
+/// カスタムカーネル指定時に `containerCreate` へ載せる `Kernel` JSON を組み立てる。
+///
+/// サーバー側 (`ContainersHarness.create`) は `kernel` を containerization の `Kernel` として
+/// JSON デコードする。フィールドは `path` / `platform` / `commandLine` の 3 つで、既定カーネル
+/// 経路では `getDefaultKernel` の応答に同じ形の JSON が入る。
+///
+/// - `path` は Swift の `URL` Codable と同じ file URL 文字列にする
+/// - `platform` はホストのアーキテクチャである arm64 に固定する
+///   (amd64 / Rosetta ゲストでもカーネルはホスト側に合わせる。CLI と同方針)
+/// - `commandLine` は `Kernel(path:platform:)` の既定値を使う。`commandLine` は
+///   省略できない (サーバー側のデコードが失敗する) ため常に出す
+///
+/// Apple container 1.5.0 (containerization 0.47.0) で検証している。`Kernel` の Codable
+/// 形式は containerization のバージョンに依存するため、将来のバージョンで変わると
+/// この JSON ではデコードできなくなる可能性がある。
+pub(crate) fn kernel_json(kernel_path: &std::path::Path) -> Vec<u8> {
+    j(&KernelCfg {
+        path: file_url_string(kernel_path),
+        platform: oci_platform("arm64"),
+        command_line: KernelCommandLine {
+            kernel_args: DEFAULT_KERNEL_ARGS
+                .iter()
+                .map(|a| (*a).to_string())
+                .collect(),
+            init_args: Vec::new(),
+        },
     })
+}
+
+/// 絶対パスを Swift の `URL(filePath:).absoluteString` 相当の file URL 文字列へ変換する。
+///
+/// サーバー側は `Kernel.path` を `URL` としてデコードしてからカーネル実体を読むため、
+/// Swift と同じ規則でパーセントエンコードする。Swift の file URL がそのまま残すのは
+/// `A-Za-z0-9` と `!$&'()*+,-./:;=@_~` のみで、空白・`%`・`#`・`?`・`[`・`]`・制御文字・
+/// 非 ASCII などはバイト単位で `%XX` (16 進大文字) になる。呼び出し側で絶対パスであることを
+/// 検証済み。
+fn file_url_string(path: &std::path::Path) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut url = String::from("file://");
+    for b in path.as_os_str().as_encoded_bytes() {
+        if is_file_url_path_byte(*b) {
+            url.push(*b as char);
+        } else {
+            url.push('%');
+            url.push(HEX[usize::from(b >> 4)] as char);
+            url.push(HEX[usize::from(b & 0x0f)] as char);
+        }
+    }
+    url
+}
+
+/// Swift の file URL がパーセントエンコードせずに残す ASCII バイトか。
+///
+/// 判定対象は `URL(filePath:)` の実測結果に合わせている (`%` は `%25` になるため含めない)。
+fn is_file_url_path_byte(b: u8) -> bool {
+    matches!(
+        b,
+        b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'!'
+            | b'$'
+            | b'&'
+            | b'\''
+            | b'('
+            | b')'
+            | b'*'
+            | b'+'
+            | b','
+            | b'-'
+            | b'.'
+            | b'/'
+            | b':'
+            | b';'
+            | b'='
+            | b'@'
+            | b'_'
+            | b'~'
+    )
 }
 
 struct ProcCfg {
@@ -1284,6 +1458,11 @@ impl DisplayJson for InnerId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// テスト用の `alpine:latest` 参照を組み立てる。
+    fn alpine_latest_reference() -> ImageReference {
+        ImageReference::new("alpine", ImageSelection::Tag("latest".to_string()))
+    }
 
     #[test]
     fn normalize_tag_with_dot_still_gets_library_prefix() {
@@ -1483,6 +1662,20 @@ mod tests {
         assert_eq!(ports.map_to_host_port_ipv6(80u16), None);
         assert_eq!(ports.map_to_host_port_ipv6(81u16), Some(18081));
         assert_eq!(ports.map_to_host_port_ipv4(81u16), None);
+        assert_eq!(
+            ports.bindings(80u16),
+            &["0.0.0.0:18080"
+                .parse::<std::net::SocketAddr>()
+                .expect("テスト用アドレスとして読めること")],
+            "IPv4 のバインディングが記録されること"
+        );
+        assert_eq!(
+            ports.bindings(81u16),
+            &["[::]:18081"
+                .parse::<std::net::SocketAddr>()
+                .expect("テスト用アドレスとして読めること")],
+            "IPv6 のバインディングが記録されること"
+        );
     }
 
     #[test]
@@ -1513,9 +1706,52 @@ mod tests {
     }
 
     #[test]
+    fn kernel_json_contains_file_url_platform_and_command_line() {
+        // カスタムカーネル指定時に containerCreate へ載せる Kernel JSON。
+        // path はファイルパスを file URL 化したもの、platform は linux/arm64
+        // (imagePull の ociPlatform / getDefaultKernel の systemPlatform と同じ
+        // oci_platform を共有する)、commandLine は Kernel(path:platform:) の既定値であること。
+        let json = kernel_json(std::path::Path::new("/tmp/My Kernel/vmlinux #1"));
+        let json = String::from_utf8(json).expect("有効な UTF-8 であること");
+        assert_eq!(
+            json,
+            r#"{"path":"file:///tmp/My%20Kernel/vmlinux%20%231","platform":{"os":"linux","architecture":"arm64"},"commandLine":{"kernelArgs":["console=hvc0","tsc=reliable","panic=0"],"initArgs":[]}}"#
+        );
+    }
+
+    #[test]
+    fn file_url_string_encodes_swift_compatible_characters() {
+        // Swift の URL(filePath:).absoluteString と同じ規則であること。
+        // 残すのは A-Za-z0-9 と !$&'()*+,-./:;=@_~ のみで、他は %XX (16 進大文字) にする。
+        for (path, expected) in [
+            ("/tmp/vmlinux", "file:///tmp/vmlinux"),
+            ("/tmp/My Kernel/vmlinux", "file:///tmp/My%20Kernel/vmlinux"),
+            (
+                "/tmp/vmlinux #1?[a]",
+                "file:///tmp/vmlinux%20%231%3F%5Ba%5D",
+            ),
+            (
+                "/tmp/カーネル",
+                "file:///tmp/%E3%82%AB%E3%83%BC%E3%83%8D%E3%83%AB",
+            ),
+            (
+                "/tmp/a+b~c,d=e;f@g'h$i%j&k(l)m*n",
+                "file:///tmp/a+b~c,d=e;f@g'h$i%25j&k(l)m*n",
+            ),
+            ("/tmp/a\u{1}b\u{7f}c!d", "file:///tmp/a%01b%7Fc!d"),
+        ] {
+            assert_eq!(
+                file_url_string(std::path::Path::new(path)),
+                expected,
+                "file URL の変換結果が一致すること: {path}"
+            );
+        }
+    }
+
+    #[test]
     fn match_image_descriptor_rejects_invalid_json() {
         // 不正 JSON は ImageNotFound ではなく Json になること。
-        let err = match_image_descriptor(b"not-json", "alpine:latest").unwrap_err();
+        let err = match_image_descriptor(b"not-json", &alpine_latest_reference()).unwrap_err();
         assert!(
             matches!(err, ClientError::Json(_)),
             "不正 JSON は ClientError::Json であること: {err:?}"
@@ -1525,7 +1761,7 @@ mod tests {
     #[test]
     fn match_image_descriptor_rejects_non_array_json() {
         // JSON だが配列でない場合も Json になること。
-        let err = match_image_descriptor(b"{}", "alpine:latest").unwrap_err();
+        let err = match_image_descriptor(b"{}", &alpine_latest_reference()).unwrap_err();
         assert!(
             matches!(err, ClientError::Json(_)),
             "非配列 JSON は ClientError::Json であること: {err:?}"
@@ -1536,11 +1772,11 @@ mod tests {
     fn match_image_descriptor_empty_or_empty_array_is_not_found() {
         // 空バイト列と空配列はイメージ無しとして ImageNotFound になること。
         assert!(matches!(
-            match_image_descriptor(b"", "alpine:latest"),
+            match_image_descriptor(b"", &alpine_latest_reference()),
             Err(ClientError::ImageNotFound(_))
         ));
         assert!(matches!(
-            match_image_descriptor(b"[]", "alpine:latest"),
+            match_image_descriptor(b"[]", &alpine_latest_reference()),
             Err(ClientError::ImageNotFound(_))
         ));
     }
@@ -1549,7 +1785,7 @@ mod tests {
     fn match_image_descriptor_finds_normalized_reference() {
         // 短縮参照 alpine:latest が正規化後の reference と一致し descriptor を返すこと。
         let json = br#"[{"reference":"docker.io/library/alpine:latest","descriptor":{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"sha256:dead","size":1}}]"#;
-        let desc = match_image_descriptor(json, "alpine:latest").expect("一致するはず");
+        let desc = match_image_descriptor(json, &alpine_latest_reference()).expect("一致するはず");
         assert!(
             desc.contains("sha256:dead"),
             "descriptor の digest が含まれること: {desc}"
@@ -1563,7 +1799,7 @@ mod tests {
             {"reference":"docker.io/library/alpine:latest"},
             {"reference":"docker.io/library/alpine:latest","descriptor":{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"sha256:later","size":1}}
         ]"#;
-        let err = match_image_descriptor(json, "alpine:latest").unwrap_err();
+        let err = match_image_descriptor(json, &alpine_latest_reference()).unwrap_err();
         match err {
             ClientError::Other(msg) => {
                 assert!(
@@ -1578,7 +1814,7 @@ mod tests {
     #[test]
     fn match_image_descriptor_rejects_non_utf8() {
         // 非 UTF-8 バイト列は Json になること。
-        let err = match_image_descriptor(&[0xff, 0xfe], "alpine:latest").unwrap_err();
+        let err = match_image_descriptor(&[0xff, 0xfe], &alpine_latest_reference()).unwrap_err();
         assert!(
             matches!(err, ClientError::Json(_)),
             "非 UTF-8 は ClientError::Json であること: {err:?}"
