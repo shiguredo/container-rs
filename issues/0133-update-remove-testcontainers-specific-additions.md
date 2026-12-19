@@ -1,7 +1,7 @@
 # testcontainers 互換のための追加依存と既定設定を見直す
 
 - Created: 2026-12-19
-- Completed: {YYYY-MM-DD}
+- Completed: 2026-12-19
 - Branch: feature/update-testcontainers-0.29
 - Polished: {YYYY-MM-DD}
 
@@ -27,3 +27,12 @@ shiguredo_container の主目的は Apple container への対応であり、test
 - `container_image_dist_ref` が Cargo.toml と Cargo.lock から削除されていること。
 - 既定ラベルと `TESTCONTAINERS_HOST_OVERRIDE` の実装・テスト・ドキュメントが残っていないこと。
 - 全テスト、clippy、fmt が成功すること。
+
+## 解決方法
+
+- `container_image_dist_ref` を Cargo.toml / Cargo.lock から削除し、`ImageReference::from_str` と `ParseImageReferenceError` を削除した。`ImageReference` は `new` / `name` / `selection` / `Display` のみを持つ構造体にした。XPC と Docker のイメージ解決は文字列を再パースせず `ImageReference` の `name` と `selection` から照合候補を作るように変更した。
+- `ContainerRequest` の既定ラベルを空に戻し、`org.testcontainers` ラベルを付与するテストを削除した。
+- `src/core/env.rs` の `TESTCONTAINERS_HOST_OVERRIDE` パースとテスト、`get_host()` での上書き、`Client::detect()` での検証を削除し、`get_host()` は `localhost` 固定に戻した。
+- docs/TESTCONTAINERS.md の該当行・注記を削除し、`ImageReference::from_str` と `ParseImageReferenceError` は「なし」として記載した。サマリ件数を再集計して 対応 328 / 部分対応 18 / なし 67 / shiguredo 拡張 28 / 未実装 (XPC 制約) 4 / 合計 445 に更新した。CHANGES.md と skills/shiguredo-container/SKILL.md からも該当エントリを削除した。
+- 残した機能は Apple container のイメージ選択、複数ネットワーク添付とネットワーク単位エイリアス、endpoint 解決、非同期 exec フック、コピー元の静的ソース対応に有用なため維持した。
+- 検証: `RUN_CONTAINER_TESTS=1 cargo test --all-features` (macOS 27.3 / Apple container 1.8.0) で 398 テスト成功 (lib 278、macOS 統合テスト 98、その他 22)。`cargo clippy --all-targets --all-features -- -D warnings`、`cargo clippy --target x86_64-unknown-linux-gnu --all-targets --all-features -- -D warnings`、`cargo fmt --all -- --check` が成功した。
