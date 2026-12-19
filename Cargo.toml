@@ -33,7 +33,7 @@ tracing = "0.1"
 
 # 非同期ランタイム
 [dependencies.tokio]
-version = "1.53"
+version = "1.54"
 features = [
   "fs",
   "io-util",
@@ -47,7 +47,7 @@ features = [
 
 [build-dependencies]
 # xpc_bridge.c をコンパイルするため
-cc = "1.6"
+cc = "1.15"
 
 [features]
 # 同期 API (Container / SyncRunner など) を有効化する
