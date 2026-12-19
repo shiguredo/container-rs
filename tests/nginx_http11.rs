@@ -237,4 +237,48 @@ mod with_http_wait {
             .expect("nginx の停止に失敗した");
         container.rm().await.expect("nginx の削除に失敗した");
     }
+
+    /// `ContainerAsync::get_endpoint` が解決したアドレスへ接続できること。
+    ///
+    /// 0.29 で追加された endpoint 解決 (ホストの address family と公開バインディングの
+    /// 一致) を、実際の nginx の公開ポートで確認する。
+    #[tokio::test]
+    async fn nginx_get_endpoint_returns_connectable_address() {
+        if super::helpers::skip_if_ci() || skip_unless_host_network() {
+            return;
+        }
+
+        let container = GenericImage::new("nginx", "latest")
+            .with_exposed_port(80.tcp())
+            .with_wait_for(WaitFor::http(
+                HttpWaitStrategy::new("/")
+                    .with_port(80.tcp())
+                    .with_expected_status_code(200_u16),
+            ))
+            .with_startup_timeout(Duration::from_secs(120))
+            .start()
+            .await
+            .expect("nginx の起動に失敗した");
+
+        let endpoint = container
+            .get_endpoint(80.tcp())
+            .await
+            .expect("公開ポートのエンドポイント解決に失敗した");
+        assert_ne!(endpoint.port(), 0, "解決したポートが 0 でないこと");
+
+        let (status, body) = http_get(&endpoint.ip().to_string(), endpoint.port(), "/")
+            .await
+            .expect("endpoint への HTTP/1.1 GET に失敗した");
+        assert_eq!(status, 200, "endpoint への GET が 200 を返すこと");
+        assert!(
+            body.to_ascii_lowercase().contains("nginx"),
+            "レスポンス本文に nginx が含まれること: {body}"
+        );
+
+        container
+            .stop_with_timeout(Some(0))
+            .await
+            .expect("nginx の停止に失敗した");
+        container.rm().await.expect("nginx の削除に失敗した");
+    }
 }

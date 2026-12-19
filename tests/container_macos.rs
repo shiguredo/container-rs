@@ -577,8 +577,8 @@ mod test_container_macos {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+            shiguredo_container::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -1253,6 +1253,8 @@ mod test_container_xpc {
 
         let container = GenericImage::new("alpine", "latest")
             .with_copy_to("/data/from-data.txt", b"hello from data".to_vec())
+            .with_copy_to("/data/from-static-str.txt", "hello from static str")
+            .with_copy_to("/data/from-static-bytes.txt", b"hello from static bytes")
             .with_cmd(["sleep", "30"])
             .start()
             .await
@@ -1273,6 +1275,25 @@ mod test_container_xpc {
                 .expect("確認コマンドの終了コード取得に失敗した"),
             Some(0),
             "Data ソースの内容がコンテナ内で読めること"
+        );
+
+        // 0.29 で追加された静的文字列・静的バイト列からのコピーができること。
+        let result = container
+            .exec(ExecCommand::new([
+                "sh",
+                "-c",
+                "[ \"$(cat /data/from-static-str.txt)\" = \"hello from static str\" ] && \
+                 [ \"$(cat /data/from-static-bytes.txt)\" = \"hello from static bytes\" ]",
+            ]))
+            .await
+            .expect("静的ソースの確認コマンドに失敗した");
+        assert_eq!(
+            result
+                .exit_code()
+                .await
+                .expect("確認コマンドの終了コード取得に失敗した"),
+            Some(0),
+            "静的文字列・静的バイト列の内容がコンテナ内で読めること"
         );
 
         container
@@ -2149,6 +2170,292 @@ mod test_container_xpc {
             released,
             "コンテナ削除後にエイリアス {exact_alias} が解決されなくなること"
         );
+    }
+
+    /// 0.29 の `NetworkAttachment`: `(network, aliases)` タプルと `add_network` で
+    /// 複数ネットワークに接続し、ネットワークごとのエイリアスがホスト側 DNS で
+    /// 解決されること。
+    #[tokio::test]
+    async fn xpc_multiple_network_attachments_with_aliases() {
+        if super::helpers::skip_if_ci() {
+            return;
+        }
+
+        let unique = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("UNIX_EPOCH 以降の時刻であること")
+                .as_nanos()
+        );
+        let net1 = format!("shiguredo-net1-{unique}");
+        let net2 = format!("shiguredo-net2-{unique}");
+        let alias1 = format!("api-{unique}.test");
+        let alias2 = format!("db-{unique}.test");
+
+        for net in [&net1, &net2] {
+            let output = std::process::Command::new("container")
+                .args(["network", "create", net])
+                .output()
+                .expect("container network create の実行に失敗した");
+            assert!(
+                output.status.success(),
+                "テスト用ネットワーク {net} の作成に失敗した: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        let container = GenericImage::new("alpine", "latest")
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .with_network((net1.as_str(), [alias1.as_str()]))
+            .add_network((net2.as_str(), [alias2.as_str()]))
+            .start()
+            .await
+            .expect("複数ネットワーク添付の alpine コンテナ起動に失敗した");
+
+        assert!(
+            super::resolve_container_dns_a(&alias1).is_some(),
+            "1 つ目のネットワークのエイリアス {alias1} が解決できること"
+        );
+        assert!(
+            super::resolve_container_dns_a(&alias2).is_some(),
+            "2 つ目のネットワークのエイリアス {alias2} が解決できること"
+        );
+
+        // container list の configuration.networks に 2 添付が入っていること。
+        let output = std::process::Command::new("container")
+            .args(["list", "--format", "json"])
+            .output()
+            .expect("container list の実行に失敗した");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let parsed =
+            nojson::RawJson::parse(&text).expect("container list の JSON をパースできること");
+        let arr = parsed.value().to_array().expect("JSON が配列であること");
+        let mut matched_networks: Option<Vec<String>> = None;
+        for item in arr {
+            let Some(config) = item
+                .to_member("configuration")
+                .ok()
+                .and_then(|m| m.required().ok())
+            else {
+                continue;
+            };
+            let id = config
+                .to_member("id")
+                .ok()
+                .and_then(|m| m.required().ok())
+                .and_then(|v| TryInto::<String>::try_into(v).ok());
+            if id.as_deref() != Some(container.id()) {
+                continue;
+            }
+            let networks = config
+                .to_member("networks")
+                .ok()
+                .and_then(|m| m.required().ok())
+                .and_then(|v| v.to_array().ok())
+                .expect("configuration.networks が配列であること");
+            matched_networks = Some(
+                networks
+                    .filter_map(|network| {
+                        network
+                            .to_member("network")
+                            .ok()?
+                            .required()
+                            .ok()?
+                            .try_into()
+                            .ok()
+                    })
+                    .collect(),
+            );
+        }
+        assert_eq!(
+            matched_networks,
+            Some(vec![net1.clone(), net2.clone()]),
+            "configuration.networks に 2 つの添付が設定順で入ること"
+        );
+
+        container
+            .stop_with_timeout(Some(0))
+            .await
+            .expect("コンテナの停止に失敗した");
+        container.rm().await.expect("コンテナの削除に失敗した");
+
+        // ネットワークを削除する。コンテナ削除が非同期に完了するため少し待つ。
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for net in [&net1, &net2] {
+            let _ = std::process::Command::new("container")
+                .args(["network", "delete", net])
+                .output();
+        }
+    }
+
+    /// `with_digest` と `with_tag_and_digest` でイメージを起動できること。
+    #[tokio::test]
+    async fn xpc_with_digest_and_tag_and_digest() {
+        if super::helpers::skip_if_ci() {
+            return;
+        }
+
+        // alpine:latest の digest を CLI の inspect 出力から取得する。
+        let inspect = std::process::Command::new("container")
+            .args(["image", "inspect", "alpine:latest"])
+            .output()
+            .expect("container image inspect の実行に失敗した");
+        assert!(
+            inspect.status.success(),
+            "alpine:latest の inspect に失敗した: {}",
+            String::from_utf8_lossy(&inspect.stderr)
+        );
+        let inspect_text = String::from_utf8_lossy(&inspect.stdout);
+        let parsed = nojson::RawJson::parse(&inspect_text)
+            .expect("image inspect の JSON をパースできること");
+        let digest: String = parsed
+            .value()
+            .to_array()
+            .expect("image inspect の JSON が配列であること")
+            .next()
+            .expect("image inspect の JSON に要素があること")
+            .to_member("configuration")
+            .ok()
+            .and_then(|m| m.required().ok())
+            .and_then(|configuration| configuration.to_member("descriptor").ok())
+            .and_then(|m| m.required().ok())
+            .and_then(|descriptor| descriptor.to_member("digest").ok())
+            .and_then(|m| m.required().ok())
+            .and_then(|v| TryInto::<String>::try_into(v).ok())
+            .expect("image inspect の JSON に digest があること");
+        assert!(
+            digest.starts_with("sha256:"),
+            "取得した digest が sha256 であること: {digest}"
+        );
+
+        let with_digest = GenericImage::new("alpine", "latest")
+            .with_digest(digest.clone())
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .start()
+            .await
+            .expect("with_digest での alpine 起動に失敗した");
+        let result = with_digest
+            .exec(ExecCommand::new(["true"]))
+            .await
+            .expect("with_digest で起動したコンテナの exec に失敗した");
+        assert_eq!(
+            result
+                .exit_code()
+                .await
+                .expect("終了コードの取得に失敗した"),
+            Some(0),
+            "with_digest で起動したコンテナがコマンドを実行できること"
+        );
+        with_digest
+            .stop_with_timeout(Some(0))
+            .await
+            .expect("with_digest のコンテナ停止に失敗した");
+        with_digest
+            .rm()
+            .await
+            .expect("with_digest のコンテナ削除に失敗した");
+
+        let with_tag_and_digest = GenericImage::new("alpine", "latest")
+            .with_tag_and_digest("latest", digest)
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .start()
+            .await
+            .expect("with_tag_and_digest での alpine 起動に失敗した");
+        let result = with_tag_and_digest
+            .exec(ExecCommand::new(["true"]))
+            .await
+            .expect("with_tag_and_digest で起動したコンテナの exec に失敗した");
+        assert_eq!(
+            result
+                .exit_code()
+                .await
+                .expect("終了コードの取得に失敗した"),
+            Some(0),
+            "with_tag_and_digest で起動したコンテナがコマンドを実行できること"
+        );
+        with_tag_and_digest
+            .stop_with_timeout(Some(0))
+            .await
+            .expect("with_tag_and_digest のコンテナ停止に失敗した");
+        with_tag_and_digest
+            .rm()
+            .await
+            .expect("with_tag_and_digest のコンテナ削除に失敗した");
+    }
+
+    /// すべてのコンテナに `org.testcontainers=true` と managed-by ラベルが付くこと。
+    #[tokio::test]
+    async fn xpc_default_labels_are_applied() {
+        if super::helpers::skip_if_ci() {
+            return;
+        }
+
+        let container = GenericImage::new("alpine", "latest")
+            .with_cmd(["tail", "-f", "/dev/null"])
+            .start()
+            .await
+            .expect("alpine コンテナの起動に失敗した");
+
+        let output = std::process::Command::new("container")
+            .args(["list", "--format", "json"])
+            .output()
+            .expect("container list の実行に失敗した");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let parsed =
+            nojson::RawJson::parse(&text).expect("container list の JSON をパースできること");
+        let arr = parsed.value().to_array().expect("JSON が配列であること");
+        let mut found = false;
+        for item in arr {
+            let Some(config) = item
+                .to_member("configuration")
+                .ok()
+                .and_then(|m| m.required().ok())
+            else {
+                continue;
+            };
+            let id = config
+                .to_member("id")
+                .ok()
+                .and_then(|m| m.required().ok())
+                .and_then(|v| TryInto::<String>::try_into(v).ok());
+            if id.as_deref() != Some(container.id()) {
+                continue;
+            }
+            let labels = config
+                .to_member("labels")
+                .ok()
+                .and_then(|m| m.required().ok())
+                .and_then(|v| v.to_object().ok())
+                .expect("configuration.labels がオブジェクトであること");
+            let mut labels = labels
+                .map(|(key, value)| {
+                    (
+                        TryInto::<String>::try_into(key).expect("ラベルキーが文字列であること"),
+                        TryInto::<String>::try_into(value).expect("ラベル値が文字列であること"),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
+            assert_eq!(
+                labels.remove("org.testcontainers").as_deref(),
+                Some("true"),
+                "org.testcontainers=true が付くこと"
+            );
+            assert_eq!(
+                labels.remove("org.testcontainers.managed-by").as_deref(),
+                Some("testcontainers"),
+                "managed-by ラベルが付くこと"
+            );
+            found = true;
+        }
+        assert!(found, "起動したコンテナが container list に現れること");
+
+        container
+            .stop_with_timeout(Some(0))
+            .await
+            .expect("コンテナの停止に失敗した");
+        container.rm().await.expect("コンテナの削除に失敗した");
     }
 
     #[tokio::test]
@@ -3876,8 +4183,8 @@ mod test_exec_after_start {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+            shiguredo_container::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -3903,8 +4210,8 @@ mod test_exec_after_start {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+            shiguredo_container::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -3930,8 +4237,8 @@ mod test_exec_after_start {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+            shiguredo_container::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<WaitFor> {
@@ -4053,8 +4360,8 @@ mod test_container_restart {
             "alpine"
         }
 
-        fn tag(&self) -> &str {
-            "latest"
+        fn image_selection(&self) -> shiguredo_container::core::ImageSelection {
+            shiguredo_container::core::ImageSelection::from_tag("latest")
         }
 
         fn ready_conditions(&self) -> Vec<WaitFor> {

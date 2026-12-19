@@ -1,4 +1,4 @@
-//! `ImageExt` 拡張トレイト。元の testcontainers 0.28 のサブセット（差分の正は `docs/TESTCONTAINERS.md` の該当節 2）。
+//! `ImageExt` 拡張トレイト。testcontainers-rs 0.29 のサブセット（差分の正は `docs/TESTCONTAINERS.md` の該当節 2）。
 
 use std::time::Duration;
 
@@ -9,8 +9,10 @@ use crate::{
         containers::request::ExtraHost,
         copy::{CopyDataSource, CopyTargetOptions, CopyToContainer},
         healthcheck::Healthcheck,
+        image::ImageSelection,
         logs::consumer::LogConsumer,
         mounts::Mount,
+        network::NetworkAttachment,
         ports::ContainerPort,
     },
 };
@@ -19,10 +21,29 @@ use crate::{
 pub trait ImageExt<I: Image> {
     /// コンテナの CMD を上書きする。
     fn with_cmd(self, cmd: impl IntoIterator<Item = impl Into<String>>) -> ContainerRequest<I>;
-    /// イメージ名を上書きする。
+    /// イメージ名を上書きする。内容選択 (タグ・ダイジェスト) は変えない。
     fn with_name(self, name: impl Into<String>) -> ContainerRequest<I>;
-    /// イメージタグを上書きする。
+    /// イメージの内容選択をタグで置き換える。直前のダイジェストは消える。
+    ///
+    /// `tag@digest` の形の文字列はタグとダイジェストの組として解釈する。
+    /// `with_tag` / `with_digest` / `with_tag_and_digest` は最後の呼び出しが勝つ。
+    /// 指定したタグでコンテナが起動できる保証はない。
     fn with_tag(self, tag: impl Into<String>) -> ContainerRequest<I>;
+    /// イメージの内容選択をダイジェストで置き換える。直前のタグは消える。
+    ///
+    /// アルゴリズムの接頭辞を含めること (`sha256:...` など)。
+    /// 値の参照としての妥当性は Docker が pull / create 時に検証する。
+    /// 説明用のタグを残したい場合は [`ImageExt::with_tag_and_digest`] を使う。
+    fn with_digest(self, digest: impl Into<String>) -> ContainerRequest<I>;
+    /// 説明用のタグを残したまま、イメージの内容選択をダイジェストで置き換える。
+    ///
+    /// 内容を選ぶのはダイジェストであり、タグは上書きされない。
+    /// 以前の選択 (タグ・ダイジェスト) はすべて置き換わる。
+    fn with_tag_and_digest(
+        self,
+        tag: impl Into<String>,
+        digest: impl Into<String>,
+    ) -> ContainerRequest<I>;
     /// コンテナ名を設定する。
     ///
     /// 設定した名前はコンテナ ID として使われる。Apple container 1.2.0 の `nameValid` と
@@ -34,8 +55,28 @@ pub trait ImageExt<I: Image> {
     /// macOS (Apple container) では `networks[0].options.hostname` に反映される。
     /// 未指定時は `with_container_name` の値、それも無ければコンテナ ID が使われる。
     fn with_hostname(self, hostname: impl Into<String>) -> ContainerRequest<I>;
-    /// 接続するネットワークを設定する。
-    fn with_network(self, network: impl Into<String>) -> ContainerRequest<I>;
+    /// 接続するネットワークを 1 つに置き換える。
+    ///
+    /// ネットワーク名・`(名前, エイリアス一覧)` のタプル・[`NetworkAttachment`] の
+    /// いずれかを受け取る。名前付きネットワークの自動作成は行わないため、
+    /// 事前に作成済みのネットワークを指定すること。
+    /// `default` / `bridge` / `host` / `none` / `container:<id>` の各モードは
+    /// Linux では単独でのみ使え、エイリアスも付けられない。
+    fn with_network(self, network: impl Into<NetworkAttachment>) -> ContainerRequest<I>;
+    /// 接続するネットワークの一覧をすべて置き換える。
+    ///
+    /// 空の一覧を渡すと既定のネットワーク設定に戻る。同じ名前が複数あれば
+    /// エイリアスをマージする。
+    fn with_networks(
+        self,
+        networks: impl IntoIterator<Item = impl Into<NetworkAttachment>>,
+    ) -> ContainerRequest<I>;
+    /// ネットワーク添付を 1 つ追加する。
+    ///
+    /// 同じ名前の添付が既にあれば、エイリアスをマージする。
+    /// ネットワークごとにエイリアスを分けるには
+    /// `with_network(("backend", ["database"]))` や [`NetworkAttachment`] を使う。
+    fn add_network(self, network: impl Into<NetworkAttachment>) -> ContainerRequest<I>;
     /// コンテナにネットワークエイリアスを 1 件追加する (shiguredo 拡張)。
     ///
     /// Apple container 1.6.0 以上では `containerCreate` の
@@ -44,7 +85,10 @@ pub trait ImageExt<I: Image> {
     /// `NetworkingConfig.EndpointsConfig.<network>.Aliases` に反映され、同じ
     /// user-defined network 上の別コンテナから解決できる。
     ///
-    /// 複数回呼び出すと追加される (上書きしない)。
+    /// 複数回呼び出すと追加される (上書きしない)。対象は最初のネットワーク添付である。
+    /// ネットワークごとにエイリアスを指定する場合は [`NetworkAttachment`] の
+    /// `with_alias` / `with_aliases` を使うこと。ネットワーク未指定の場合は
+    /// Apple container の既定ネットワーク名 `default` が対象になる。
     ///
     /// # プラットフォーム差
     ///
@@ -64,7 +108,7 @@ pub trait ImageExt<I: Image> {
     ///   ため、未指定またはこれらを指定した場合は start 時に明示エラーになる。
     ///   1 ラベルの名前も Docker が受け付けるため許可する。
     ///
-    /// 空文字列のエイリアスと重複は start 時に明示エラーになる。
+    /// 空文字列のエイリアスは start 時に明示エラーになる。重複は無視する。
     fn with_network_alias(self, alias: impl Into<String>) -> ContainerRequest<I>;
     /// コンテナにネットワークエイリアスを複数追加する (shiguredo 拡張)。
     ///
@@ -288,7 +332,30 @@ impl<RI: Into<ContainerRequest<I>>, I: Image> ImageExt<I> for RI {
     fn with_tag(self, tag: impl Into<String>) -> ContainerRequest<I> {
         let container_req = self.into();
         ContainerRequest {
-            image_tag: Some(tag.into()),
+            image_selection: Some(ImageSelection::from_tag(tag)),
+            ..container_req
+        }
+    }
+
+    fn with_digest(self, digest: impl Into<String>) -> ContainerRequest<I> {
+        let container_req = self.into();
+        ContainerRequest {
+            image_selection: Some(ImageSelection::Digest(digest.into())),
+            ..container_req
+        }
+    }
+
+    fn with_tag_and_digest(
+        self,
+        tag: impl Into<String>,
+        digest: impl Into<String>,
+    ) -> ContainerRequest<I> {
+        let container_req = self.into();
+        ContainerRequest {
+            image_selection: Some(ImageSelection::TagAndDigest {
+                tag: tag.into(),
+                digest: digest.into(),
+            }),
             ..container_req
         }
     }
@@ -309,17 +376,28 @@ impl<RI: Into<ContainerRequest<I>>, I: Image> ImageExt<I> for RI {
         }
     }
 
-    fn with_network(self, network: impl Into<String>) -> ContainerRequest<I> {
-        let container_req = self.into();
-        ContainerRequest {
-            network: Some(network.into()),
-            ..container_req
-        }
+    fn with_network(self, network: impl Into<NetworkAttachment>) -> ContainerRequest<I> {
+        self.with_networks([network])
+    }
+
+    fn with_networks(
+        self,
+        networks: impl IntoIterator<Item = impl Into<NetworkAttachment>>,
+    ) -> ContainerRequest<I> {
+        let mut container_req = self.into();
+        container_req.networks.replace(networks);
+        container_req
+    }
+
+    fn add_network(self, network: impl Into<NetworkAttachment>) -> ContainerRequest<I> {
+        let mut container_req = self.into();
+        container_req.networks.add(network.into());
+        container_req
     }
 
     fn with_network_alias(self, alias: impl Into<String>) -> ContainerRequest<I> {
         let mut container_req = self.into();
-        container_req.network_aliases.push(alias.into());
+        container_req.networks.add_alias_to_first(alias);
         container_req
     }
 
@@ -328,9 +406,9 @@ impl<RI: Into<ContainerRequest<I>>, I: Image> ImageExt<I> for RI {
         aliases: impl IntoIterator<Item = impl Into<String>>,
     ) -> ContainerRequest<I> {
         let mut container_req = self.into();
-        container_req
-            .network_aliases
-            .extend(aliases.into_iter().map(Into::into));
+        for alias in aliases {
+            container_req.networks.add_alias_to_first(alias);
+        }
         container_req
     }
 

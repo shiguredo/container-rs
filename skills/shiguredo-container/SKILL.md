@@ -11,7 +11,7 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 
 - **macOS がメイン対象**: Apple container の XPC API を自前実装で直接叩く。Docker Desktop 不要
 - **Linux 対応**: Docker Engine API 互換の Unix ソケットを利用 (Docker / Podman を自動検出し、`DOCKER_HOST` で明示指定も可能)。ライフサイクル (start / exec / stop / rm / Drop)、ログ関連 (stdout / stderr / ログ待機 / LogConsumer)、ホストポート公開、ファイルコピー (`copy_file_from` / `with_copy_to`)、ヘルスチェック (`with_health_check` / `WaitFor::healthcheck`)、exec (stdout / stderr / env)、bridge IP 取得、pause / unpause、ExitWaitStrategy が動く。`with_ssh` / `with_masked_paths` / `with_readonly_paths` / `with_kernel` とネットワークの自動作成・自動削除などは未対応
-- **testcontainers-rs 互換 API**: 学習コスト削減のため公開 API を testcontainers-rs 0.28 に寄せている (完全互換は目指さない)
+- **testcontainers-rs 互換 API**: 学習コスト削減のため公開 API を testcontainers-rs 0.29.2 に寄せている (完全互換は目指さない)
 - **依存最小**: `base64ct` / `libc` / `nojson` / `shiguredo_http11` / `tokio` / `tracing`。bollard / reqwest / bytes 等は使わない
 - **黙って無視しない**: 未対応の設定はリクエストに保存だけして無視するのではなく、start / create 時に明示エラーを返す
 
@@ -45,7 +45,8 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | 型 / トレイト | 説明 |
 |:--|:--|
 | `GenericImage` | 汎用イメージ定義。`new(name, tag)`, `with_wait_for(WaitFor)`, `with_entrypoint(&str)`, `with_exposed_port(ContainerPort)` |
-| `Image` | イメージトレイト (`name()`, `tag()`, `ready_conditions()`, `env_vars()`, `mounts()`, `cmd()`, `expose_ports()`, `exec_after_start()`, `exec_before_ready()` 等)。独自イメージ型を作るときに実装する |
+| `Image` | イメージトレイト (`name()`, `image_selection()`, `ready_conditions()`, `env_vars()`, `mounts()`, `cmd()`, `expose_ports()`, `exec_after_start()`, `exec_after_start_async()`, `exec_before_ready()` 等)。独自イメージ型を作るときに実装する。`image_selection()` は `ImageSelection::from_tag(...)` などで必ず指定する |
+| `NetworkAttachment` | ネットワーク名とエイリアスを保持する添付設定 (`new(name)`, `with_alias`, `with_aliases`, `(名前, エイリアス一覧)` タプルからも作れる) |
 | `ImageExt` | リクエスト構築 builder トレイト (下表参照) |
 | `AsyncRunner` | `start() -> ContainerAsync<I>`, `pull_image() -> ContainerRequest<I>` (async) |
 | `SyncRunner` | `start() -> Container<I>`, `pull_image()` (feature = `blocking`) |
@@ -57,17 +58,18 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | `WaitFor` | 準備完了待機戦略 (下表参照) |
 | `Error` | エラー型 (下表参照) |
 
-`core::` 経由でエクスポートされる型: `ContainerState`, `ExecResult`, `SyncExecResult`, `ExtraHost`, `PortMapping`, `Host`, `Mount` / `MountType` / `AccessMode` / `MountTmpfsOptions`, `ContainerPort` / `IntoContainerPort` / `Ports`, `CmdWaitFor`, copy 系 (`CopyDataSource` / `CopyFileFromContainer` / `CopyFromContainerError` / `CopyTargetOptions` / `CopyToContainer` / `CopyToContainerError`)。待機戦略型は `core::wait::` (`HttpWaitStrategy`, `LogWaitStrategy`, `ExitWaitStrategy` 等)、ログ系は `core::logs::LogFrame` / `core::logs::LogSource` / `core::logs::LogConsumer` / `core::logs::LoggingConsumer`。
+`core::` 経由でエクスポートされる型: `ContainerState`, `ExecResult`, `SyncExecResult`, `ExtraHost`, `PortMapping`, `Host`, `Mount` / `MountType` / `AccessMode` / `MountTmpfsOptions`, `ContainerPort` / `IntoContainerPort` / `Ports`, `CmdWaitFor`, `ImageSelection` / `ImageReference` / `ParseImageReferenceError`, `NetworkAttachment` / `NetworkConfigurationError`, `EndpointError`, copy 系 (`CopyDataSource` / `CopyFileFromContainer` / `CopyFromContainerError` / `CopyTargetOptions` / `CopyToContainer` / `CopyToContainerError`)。待機戦略型は `core::wait::` (`HttpWaitStrategy`, `LogWaitStrategy`, `ExitWaitStrategy` 等)、ログ系は `core::logs::LogFrame` / `core::logs::LogSource` / `core::logs::LogConsumer` / `core::logs::LoggingConsumer`。
 
 ### `ImageExt` の主要メソッド
 
 | メソッド | macOS (XPC) | Linux (Docker) |
 |:--|:--|:--|
-| `with_cmd`, `with_name`, `with_tag`, `with_container_name`, `with_label(s)`, `with_startup_timeout`, `with_working_dir`, `with_ready_conditions` | 対応 | 対応 |
+| `with_cmd`, `with_name`, `with_tag`, `with_digest`, `with_tag_and_digest`, `with_container_name`, `with_label(s)`, `with_startup_timeout`, `with_working_dir`, `with_ready_conditions` | 対応 | 対応 |
 | `with_env_var` | 対応 (`Image::env_vars` と同名の場合は `with_env_var` 側で上書き) | 対応 |
 | `with_platform` | 対応 (`"linux/amd64"` で rosetta / pull / architecture に反映。一致する manifest が無ければ異なる architecture へフォールバックせずエラー) | 対応 (pull / create の platform クエリパラメータに反映) |
-| `with_network` | 部分対応 (事前に `container network create` が必要。自動作成しない) | 対応 (事前に `docker network create` が必要。自動作成しない) |
-| `with_network_alias`, `with_network_aliases` | **shiguredo 拡張** (XPC `networks[0].options.aliases` に反映。Apple container 1.6.0 以上。完全修飾名または先頭 `.` のサブツリー名のみ、最大 32 個。サブツリー名の base は hostname か完全修飾エイリアスが所有すること) | 対応 (`NetworkingConfig.EndpointsConfig.<network>.Aliases` に反映。user-defined network のみ。未指定・`bridge` / `host` / `none` は start 時に明示エラー) |
+| `with_network` | 対応 (`impl Into<NetworkAttachment>` で 1 添付に置き換え。事前に `container network create` が必要。自動作成しない) | 対応 (`impl Into<NetworkAttachment>` で 1 添付に置き換え。事前に `docker network create` が必要。自動作成しない) |
+| `with_networks`, `add_network` | 対応 (複数ネットワーク添付。XPC `networks` 配列に反映。自動作成しない) | 対応 (2 つ目以降は `POST /networks/{id}/connect` で接続。自動作成しない) |
+| `with_network_alias`, `with_network_aliases` | **shiguredo 拡張** (最初の添付にエイリアス追加。未指定時は `default` 添付。XPC `networks[*].options.aliases` に反映。Apple container 1.6.0 以上。完全修飾名または先頭 `.` のサブツリー名のみ、1 アタッチメントあたり最大 32 個。サブツリー名の base は hostname か完全修飾エイリアスが所有すること。ネットワークごとの指定は `with_network((name, aliases))` か `NetworkAttachment` を使う) | 対応 (`NetworkingConfig.EndpointsConfig.<network>.Aliases` / `connect` の `EndpointConfig.Aliases` に反映。user-defined network のみ。`default` / `bridge` / `host` / `none` に付けると start 時に明示エラー) |
 | `with_mount` | 対応 (Bind / Volume / Tmpfs) | 対応 (Bind は Binds、Volume / Tmpfs は Mounts に反映) |
 | `with_copy_to` | 対応 (XPC `containerCopyIn`。start 後 copy。起動前契約なし。親作成は `createParents`。ディレクトリ再帰投入可。`uid` / `gid` はコピー後 chown で反映 (非ゼロの場合のみ、ディレクトリ一括投入時は `chown -R`)) | 対応 (create → copy → start。`PUT /containers/{id}/archive?path=/`。親ディレクトリ自動作成・ディレクトリ一括投入。`mode` / `uid` / `gid` は regular file に反映。ターゲットパスに `..` / 終端 `.` / `//` は明示エラー。1 ファイルと 1 ソース分の tar は各 64 MiB 上限) |
 | `with_mapped_port` | 対応 (`host_port = 0` は空きポートを事前割当。bind 解放後から start までの競合には自動再試行なし) | 対応 (`host_port = 0` は Docker Engine のランダム割当に委譲) |
@@ -97,9 +99,9 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 | メソッド | macOS (XPC) | Linux (Docker) |
 |:--|:--|:--|
 | `id()`, `image()` | 対応 | 対応 |
-| `ports()`, `get_host_port_ipv4(port)`, `get_host_port_ipv6(port)` | 対応 | 対応 |
+| `ports()`, `get_host_port_ipv4(port)`, `get_host_port_ipv6(port)`, `get_endpoint(port)` | 対応 (`get_endpoint` はホストを名前解決し address family が合う公開バインディングへ接続する `SocketAddr` を返す) | 対応 |
 | `get_bridge_ip_address()` | 対応 (`networks[0].ipv4Address` から抽出) | 対応 (inspect の `NetworkSettings.Networks` 先頭 `IPAddress`) |
-| `get_host()` | `localhost` 固定 | `localhost` 固定 |
+| `get_host()` | `TESTCONTAINERS_HOST_OVERRIDE` があればそれを返し、無ければ `localhost` (不正値は `ClientError::Configuration`) | 同左 |
 | `exec(ExecCommand)` | 対応 (stdout / stderr / env 付き) | 対応 (stdout / stderr / env 付き) |
 | `start()` (再起動), `stop()`, `stop_with_timeout(Option<i32>)`, `is_running()`, `rm()`, `rm_blocking()` | 対応 | 対応 |
 | `container_state()` | **shiguredo 拡張** | 対応 |
@@ -145,7 +147,8 @@ Apple の [container](https://github.com/apple/container) 対応をメインと�
 
 - `Mount::bind_mount(host, container)` / `volume_mount(name, container)` / `tmpfs_mount(container)`, `with_access_mode(AccessMode::ReadOnly | ReadWrite)`。tmpfs は `with_size_bytes` / `with_size("20g")` / `with_mode(0o770)`
 - `ContainerPort::Tcp(u16)` / `Udp(u16)` / `Sctp(u16)`。`IntoContainerPort` により `80.tcp()` / `53.udp()` と書ける。SCTP は Apple container 非対応で明示エラー
-- `Ports`: `map_to_host_port_ipv4(port)` / `map_to_host_port_ipv6(port)`
+- `Ports`: `map_to_host_port_ipv4(port)` / `map_to_host_port_ipv6(port)` / `bindings(port) -> &[SocketAddr]`
+- `ContainerState::ports()` / `ContainerState::endpoint(port)`、`ContainerAsync::get_endpoint(port)` / `Container::get_endpoint(port)` でも公開ポートの接続先を解決できる。`EndpointError` は `PortNotPublished` / `ResolveHost` / `NoMatchingBinding` / `Inspect`
 - 同一コンテナポート (protocol 込み) への `with_mapped_port` の重複指定は、両 OS とも pull 前に明示エラーを返す
 
 ### `LogConsumer` / `LoggingConsumer`

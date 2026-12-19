@@ -1,5 +1,5 @@
 //! `ContainerRequest` と関連型。
-//! testcontainers-rs 0.28 のサブセット (差分の正は `docs/TESTCONTAINERS.md`)。
+//! testcontainers-rs 0.29 のサブセット (差分の正は `docs/TESTCONTAINERS.md`)。
 
 use std::{
     borrow::Cow,
@@ -13,8 +13,15 @@ use std::{
 use crate::{
     Error, Image,
     core::{
-        ContainerState, copy::CopyToContainer, error::ClientError, healthcheck::Healthcheck,
-        image::exec::ExecCommand, logs::consumer::LogConsumer, mounts::Mount, ports::ContainerPort,
+        ContainerState,
+        copy::CopyToContainer,
+        error::ClientError,
+        healthcheck::Healthcheck,
+        image::{ImageReference, ImageSelection, exec::ExecCommand},
+        logs::consumer::LogConsumer,
+        mounts::Mount,
+        network::{NetworkAttachment, NetworkAttachments},
+        ports::ContainerPort,
         wait::WaitFor,
     },
 };
@@ -31,11 +38,10 @@ pub struct ContainerRequest<I: Image> {
     pub(crate) image: I,
     pub(crate) overridden_cmd: Vec<String>,
     pub(crate) image_name: Option<String>,
-    pub(crate) image_tag: Option<String>,
+    pub(crate) image_selection: Option<ImageSelection>,
     pub(crate) container_name: Option<String>,
     pub(crate) hostname: Option<String>,
-    pub(crate) network: Option<String>,
-    pub(crate) network_aliases: Vec<String>,
+    pub(crate) networks: NetworkAttachments,
     pub(crate) labels: BTreeMap<String, String>,
     pub(crate) env_vars: BTreeMap<String, String>,
     pub(crate) hosts: BTreeMap<String, ExtraHost>,
@@ -95,14 +101,28 @@ impl<I: Image> ContainerRequest<I> {
         &self.image
     }
 
-    /// ネットワーク名を返す。
-    pub fn network(&self) -> &Option<String> {
-        &self.network
+    /// 最初に設定されたネットワーク名またはモードを返す。
+    ///
+    /// すべての添付を確認するには [`ContainerRequest::networks`] を使う。
+    pub fn network(&self) -> Option<&str> {
+        self.networks.first_name()
     }
 
-    /// ネットワークエイリアスを返す (shiguredo 拡張)。
+    /// 設定されたすべてのネットワーク添付を、設定順で返す。
+    pub fn networks(&self) -> &[NetworkAttachment] {
+        self.networks.as_slice()
+    }
+
+    /// 最初のネットワーク添付のエイリアスを返す (shiguredo 拡張)。
+    ///
+    /// ネットワークごとのエイリアスは [`ContainerRequest::networks`] の
+    /// [`NetworkAttachment::aliases`] で取得すること。
     pub fn network_aliases(&self) -> &[String] {
-        &self.network_aliases
+        self.networks
+            .as_slice()
+            .first()
+            .map(NetworkAttachment::aliases)
+            .unwrap_or(&[])
     }
 
     /// ラベル一覧を返す。
@@ -210,15 +230,33 @@ impl<I: Image> ContainerRequest<I> {
         }
     }
 
-    /// イメージの descriptor (`name:tag` 形式) を返す。
+    /// モジュールの既定値とリクエストの上書きを解決した完全なイメージ参照を返す。
+    ///
+    /// 実効的な名前と内容選択を確認するにはこちらを使う。`image()` が返すのは
+    /// モジュール自身であり、リクエスト側の上書きは反映されていない。
+    pub fn image_reference(&self) -> ImageReference {
+        ImageReference::new(
+            self.image_name
+                .as_deref()
+                .unwrap_or_else(|| self.image.name()),
+            self.image_selection
+                .clone()
+                .unwrap_or_else(|| self.image.image_selection()),
+        )
+    }
+
+    /// Docker に渡す実効的なイメージ参照を文字列で返す。
     pub fn descriptor(&self) -> String {
-        let original_name = self.image.name();
-        let original_tag = self.image.tag();
+        self.image_reference().to_string()
+    }
 
-        let name = self.image_name.as_deref().unwrap_or(original_name);
-        let tag = self.image_tag.as_deref().unwrap_or(original_tag);
-
-        format!("{name}:{tag}")
+    /// リクエストの上書きを保持したまま、イメージ固有の設定を変更する。
+    ///
+    /// クロージャは同じイメージ型を受け取って返す。リクエスト側の上書き
+    /// (`with_tag` など) は、クロージャで変更した既定値より優先される。
+    pub fn configure_image(mut self, configure: impl FnOnce(I) -> I) -> Self {
+        self.image = configure(self.image);
+        self
     }
 
     /// 準備完了条件を返す。リクエスト側の設定が優先、未設定なら `Image::ready_conditions`。
@@ -306,12 +344,17 @@ impl<I: Image> From<I> for ContainerRequest<I> {
             image,
             overridden_cmd: Vec::new(),
             image_name: None,
-            image_tag: None,
+            image_selection: None,
             container_name: None,
             hostname: None,
-            network: None,
-            network_aliases: Vec::new(),
-            labels: BTreeMap::default(),
+            networks: NetworkAttachments::default(),
+            labels: BTreeMap::from([
+                ("org.testcontainers".to_string(), "true".to_string()),
+                (
+                    "org.testcontainers.managed-by".to_string(),
+                    "testcontainers".to_string(),
+                ),
+            ]),
             env_vars: BTreeMap::default(),
             hosts: BTreeMap::default(),
             mounts: Vec::new(),
@@ -363,6 +406,7 @@ impl PortMapping {
 /// 空文字列と重複を拒否する。DNS 名としての妥当性と個数上限はランタイムごとに
 /// 異なるため、macOS は `container_cfg::validate_macos_network_aliases` で追加検証する。
 /// Docker は 1 ラベルの名前も受け付けるため、ここでは名前の形を制限しない。
+#[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
 pub(crate) fn validate_network_aliases(aliases: &[String]) -> crate::core::error::Result<()> {
     let mut seen = BTreeSet::new();
     for alias in aliases {
@@ -386,29 +430,22 @@ pub(crate) fn validate_network_aliases(aliases: &[String]) -> crate::core::error
     Ok(())
 }
 
-/// Linux (Docker Engine API) のネットワークエイリアスを検証する。
+/// Linux (Docker Engine API) のネットワーク添付を検証する。
 ///
-/// Docker はエイリアスを user-defined network でのみ解決する。ネットワーク未指定
-/// (デフォルト bridge) や組み込みの `bridge` / `host` / `none` を指定した場合は
-/// エイリアスが解決されないため、pull 前に明示エラーにする。
+/// Docker はエイリアスを user-defined network でのみ解決する。モード
+/// (`default` / `bridge` / `host` / `none` / `container:<id>`) は単独でのみ使え、
+/// エイリアスも付けられない。named network は複数指定できる。
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn validate_linux_network_aliases(
-    network: Option<&str>,
-    aliases: &[String],
+pub(crate) fn validate_linux_network_attachments(
+    networks: &[NetworkAttachment],
 ) -> crate::core::error::Result<()> {
-    validate_network_aliases(aliases)?;
-    // Docker の組み込みネットワーク (未指定時の bridge、host、none) ではエイリアスの
-    // 解決が行われない。指定されたネットワーク名がこれらと一致する場合も拒否する。
-    if !aliases.is_empty() && matches!(network, None | Some("bridge") | Some("host") | Some("none"))
-    {
-        return Err(ClientError::Configuration(
-            "with_network_alias() requires a user-defined network on Linux: Docker does not \
-             resolve network aliases on the default bridge, host, or none network"
-                .into(),
-        )
-        .into());
+    let mut attachments = NetworkAttachments::default();
+    for network in networks {
+        attachments.add(network.clone());
     }
-    Ok(())
+    attachments
+        .validate_docker()
+        .map_err(|error| ClientError::NetworkConfiguration(error).into())
 }
 
 /// 同一コンテナポート (proto 込み) への重複マッピングを検出してエラーにする。
@@ -449,11 +486,10 @@ impl<I: Image + Debug> Debug for ContainerRequest<I> {
         repr.field("image", &self.image)
             .field("overridden_cmd", &self.overridden_cmd)
             .field("image_name", &self.image_name)
-            .field("image_tag", &self.image_tag)
+            .field("image_selection", &self.image_selection)
             .field("container_name", &self.container_name)
             .field("hostname", &self.hostname)
-            .field("network", &self.network)
-            .field("network_aliases", &self.network_aliases)
+            .field("networks", &self.networks)
             .field("labels", &self.labels)
             .field("env_vars", &self.env_vars)
             .field("hosts", &self.hosts)
@@ -623,7 +659,7 @@ mod tests {
             ],
             "指定順に追加されること"
         );
-        assert_eq!(req.network().as_deref(), Some("test-net"));
+        assert_eq!(req.network(), Some("test-net"));
     }
 
     #[test]
@@ -665,24 +701,183 @@ mod tests {
     }
 
     #[test]
-    fn validate_linux_network_aliases_requires_user_defined_network() {
+    fn validate_linux_network_attachments_rejects_aliases_on_modes() {
         // Docker は user-defined network でのみエイリアスを解決するため、
-        // 未指定・組み込みネットワークのエイリアスはエラーにすること。
+        // モードに付けたエイリアスはエラーにすること。
         let aliases = vec!["api.example.test".to_string()];
-        let err = validate_linux_network_aliases(None, &aliases).unwrap_err();
+        let err = validate_linux_network_attachments(&[NetworkAttachment::from((
+            "default",
+            aliases.clone(),
+        ))])
+        .unwrap_err();
         assert!(
-            err.to_string().contains("requires a user-defined network"),
-            "ネットワーク未指定はエラーになること: {err}"
+            err.to_string().contains("does not support aliases"),
+            "default モードのエイリアスはエラーになること: {err}"
         );
 
-        let err = validate_linux_network_aliases(Some("bridge"), &aliases).unwrap_err();
+        let err = validate_linux_network_attachments(&[NetworkAttachment::from((
+            "bridge",
+            aliases.clone(),
+        ))])
+        .unwrap_err();
         assert!(
-            err.to_string().contains("requires a user-defined network"),
-            "組み込みの bridge ネットワークはエラーになること: {err}"
+            err.to_string().contains("does not support aliases"),
+            "組み込みの bridge モードのエイリアスはエラーになること: {err}"
         );
 
-        validate_linux_network_aliases(Some("test-net"), &aliases)
+        validate_linux_network_attachments(&[NetworkAttachment::from(("test-net", aliases))])
             .expect("user-defined network ではエラーにならないこと");
-        validate_linux_network_aliases(None, &[]).expect("エイリアスが空ならネットワーク不要");
+        validate_linux_network_attachments(&[]).expect("添付が無くてもエラーにならないこと");
+    }
+
+    #[test]
+    fn image_selection_overrides_replace_and_last_call_wins() {
+        // with_tag / with_digest / with_tag_and_digest は選択を丸ごと置き換え、
+        // 最後の呼び出しが勝つこと。
+        let image = GenericImage::new("alpine", "3.20");
+        assert_eq!(
+            image.image_selection(),
+            ImageSelection::Tag("3.20".to_string()),
+            "GenericImage の既定はタグであること"
+        );
+
+        let req: ContainerRequest<GenericImage> =
+            image.clone().with_name("ghcr.io/org/app").with_tag("3.21");
+        assert_eq!(req.image_reference().name(), "ghcr.io/org/app");
+        assert_eq!(
+            req.descriptor(),
+            "ghcr.io/org/app:3.21",
+            "with_name は選択を維持すること"
+        );
+
+        let req: ContainerRequest<GenericImage> = image.clone().with_digest("sha256:abc");
+        assert_eq!(req.descriptor(), "alpine@sha256:abc");
+        assert_eq!(
+            req.image_reference().selection(),
+            &ImageSelection::Digest("sha256:abc".to_string()),
+            "with_digest でダイジェストのみになること"
+        );
+
+        let req: ContainerRequest<GenericImage> =
+            image.clone().with_digest("sha256:abc").with_tag("3.20");
+        assert_eq!(
+            req.descriptor(),
+            "alpine:3.20",
+            "後からのタグ指定がダイジェストを消すこと"
+        );
+
+        let req: ContainerRequest<GenericImage> = image
+            .clone()
+            .with_tag_and_digest("3.20", "sha256:abc")
+            .with_tag("3.21");
+        assert_eq!(
+            req.descriptor(),
+            "alpine:3.21",
+            "with_tag_and_digest の後も with_tag が勝つこと"
+        );
+
+        let req: ContainerRequest<GenericImage> = image.with_tag("3.20@sha256:abc");
+        assert_eq!(
+            req.descriptor(),
+            "alpine:3.20@sha256:abc",
+            "with_tag の tag@digest がタグとダイジェストの組として解釈されること"
+        );
+    }
+
+    #[test]
+    fn configure_image_keeps_request_overrides() {
+        use crate::core::ports::IntoContainerPort;
+
+        let req: ContainerRequest<GenericImage> = GenericImage::new("redis", "7.4")
+            .with_tag("7.4-alpine")
+            .configure_image(|image| image.with_exposed_port(6379.tcp()));
+        assert_eq!(
+            req.descriptor(),
+            "redis:7.4-alpine",
+            "configure_image の後もリクエストの上書きが優先されること"
+        );
+        assert_eq!(
+            req.expose_ports(),
+            &[6379.tcp()],
+            "configure_image で変更した既定値が反映されること"
+        );
+    }
+
+    #[test]
+    fn networks_support_multiple_attachments_and_merge_aliases() {
+        let req: ContainerRequest<GenericImage> = GenericImage::new("postgres", "17")
+            .with_network(("backend", ["database"]))
+            .add_network(("monitoring", ["metrics"]))
+            .add_network(("backend", ["postgres"]));
+        assert_eq!(
+            req.network(),
+            Some("backend"),
+            "先頭のネットワーク名を返すこと"
+        );
+        assert_eq!(req.networks().len(), 2, "同じ名前は 1 件にまとまること");
+        assert_eq!(
+            req.networks()[0].aliases(),
+            &["database".to_string(), "postgres".to_string()],
+            "同名ネットワークのエイリアスがマージされること"
+        );
+        assert_eq!(
+            req.network_aliases(),
+            &["database".to_string(), "postgres".to_string()],
+            "network_aliases は先頭の添付のエイリアスを返すこと"
+        );
+
+        let req = req.with_networks(["only"]);
+        assert_eq!(
+            req.networks().len(),
+            1,
+            "with_networks は一覧を置き換えること"
+        );
+        assert_eq!(req.network(), Some("only"));
+
+        let req = req.with_networks(std::iter::empty::<NetworkAttachment>());
+        assert!(req.networks().is_empty(), "空の一覧で添付を消せること");
+        assert_eq!(req.network(), None);
+    }
+
+    #[test]
+    fn with_network_alias_without_network_uses_default_attachment() {
+        // ネットワーク未指定でエイリアスだけを指定した場合は Apple container の
+        // 既定ネットワーク名 default の添付になること。
+        let req: ContainerRequest<GenericImage> = GenericImage::new("alpine", "latest")
+            .with_network_alias("api.example.test")
+            .with_network_aliases(["db.example.test"]);
+        assert_eq!(req.network(), Some("default"));
+        assert_eq!(req.networks().len(), 1);
+        assert_eq!(
+            req.network_aliases(),
+            &[
+                "api.example.test".to_string(),
+                "db.example.test".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn default_labels_match_testcontainers() {
+        // 0.29 で追加された既定ラベルが labels() に見えること。
+        let req = ContainerRequest::from(GenericImage::new("alpine", "latest"));
+        assert_eq!(
+            req.labels().get("org.testcontainers").map(String::as_str),
+            Some("true"),
+            "org.testcontainers=true が既定で付くこと"
+        );
+        assert_eq!(
+            req.labels()
+                .get("org.testcontainers.managed-by")
+                .map(String::as_str),
+            Some("testcontainers"),
+            "managed-by ラベルが既定で付くこと"
+        );
+        let req = req.with_label("org.testcontainers", "false");
+        assert_eq!(
+            req.labels().get("org.testcontainers").map(String::as_str),
+            Some("false"),
+            "明示指定で既定値を上書きできること"
+        );
     }
 }

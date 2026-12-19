@@ -47,6 +47,7 @@
 //! # 環境変数
 //!
 //! - `TESTCONTAINERS_COMMAND`: `keep` を設定すると Drop 時にコンテナを削除しない (デバッグ用)。
+//! - `TESTCONTAINERS_HOST_OVERRIDE`: `get_host()` が返すホストを上書きする (IPv6 は `[::1]` のように角括弧で囲む)。
 
 #![warn(missing_docs)]
 
@@ -61,7 +62,8 @@ mod xpc;
 
 pub use crate::core::error::Error;
 pub use crate::core::{
-    ContainerAsync, ContainerRequest, ExecCommand, Healthcheck, Image, ImageExt, WaitFor,
+    ContainerAsync, ContainerRequest, ExecCommand, Healthcheck, Image, ImageExt, NetworkAttachment,
+    WaitFor,
 };
 pub use crate::images::GenericImage;
 pub use crate::runners::AsyncRunner;

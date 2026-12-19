@@ -1,10 +1,10 @@
 # testcontainers-rs / Apple Container / Docker Engine API の比較
 
-本表は [testcontainers-rs](https://github.com/testcontainers/testcontainers-rs) 0.28.0 の公開 API を基準に、本クレートの 2 バックエンドを並べて比較する。
+本表は [testcontainers-rs](https://github.com/testcontainers/testcontainers-rs) 0.29.2 の公開 API を基準に、本クレートの 2 バックエンドを並べて比較する。
 
 | 列 | 意味 |
 |:--|:--|
-| 本家 | testcontainers-rs 0.28.0 (bollard 0.21 経由の Docker Engine) |
+| 本家 | testcontainers-rs 0.29.2 (bollard 0.22 経由の Docker Engine) |
 | Apple Container | 本クレートの macOS 実装 (XPC)。メイン対象 |
 | Docker Engine API | 本クレートの Linux 実装 (`DockerClient` + unix socket)。ライフサイクル・ログ関連・copy・bridge IP 取得は配線済み、ネットワークの自動作成等は未対応 |
 
@@ -20,6 +20,28 @@
 - **shiguredo 拡張**: 本家に無く本クレートが追加した API
 
 本家列はシグネチャの有無のみを示す (**あり** / **なし**)。
+
+
+## 0.29.2 への追従範囲
+
+testcontainers-rs 0.29.2 の変更のうち、次の範囲を取り込んでいる。
+
+- `ImageSelection` / `ImageReference` / `ParseImageReferenceError` と `Image::image_selection()` (0.28 の `tag()` を置き換え)、`ImageExt::with_digest` / `with_tag_and_digest` / `with_tag` の `tag@digest` 解釈
+- `NetworkAttachment` と `with_network(impl Into<NetworkAttachment>)` / `with_networks` / `add_network`、`ContainerRequest::networks()`。複数ネットワーク添付とネットワーク単位のエイリアスを両バックエンドで扱う
+- `ContainerState::ports()` / `endpoint()`、`ContainerAsync::get_endpoint` / `Container::get_endpoint`、`Ports::bindings()`、`EndpointError`、address family を揃える endpoint 解決
+- `TESTCONTAINERS_HOST_OVERRIDE` (不正値は `ClientError::Configuration`)
+- `Image::exec_after_start_async`
+- `CopyDataSource::Data(Cow<'static, [u8]>)` と静的ソースからの `From` 実装
+- 既定ラベル `org.testcontainers=true` / `org.testcontainers.managed-by=testcontainers`
+
+次の範囲は追従していない。
+
+- ネットワークの自動作成・削除 (`with_network("name")` で無いものを作る 0.29 の挙動)。既存の制約を維持し、ネットワークは利用者が事前に作成する
+- `reusable-containers` / `host-port-exposure` / `device-requests` / `ulimit` / `cgroupns` / `userns` / `security-opt` / `host-config modifier` / sync の `pause` / `unpause`
+- Docker API version negotiation (bollard 0.22 の `GET /version` 交渉)。本クレートは bollard を使わず、バージョンなしパスの独自 HTTP リクエストのまま
+- watchdog の 0.29 の挙動 (本クレートは reaper プロセス方式で設計が異なる)
+- `CopyFromContainerError::UnsupportedEntry` の `tar::EntryType` (`tar` クレートを使わないため `&'static str` のまま)
+- `NetworkReuseError` (reuse 機能を持たないため)
 
 ## Apple Container (XPC) の参照情報
 
@@ -78,23 +100,23 @@ README の Linux 注意書きと合わせて読むこと。残ギャップはネ
 
 | 状態 | 件数 |
 |:--|--:|
-| 対応 | 284 |
-| 部分対応 | 19 |
+| 対応 | 330 |
+| 部分対応 | 18 |
 | 未実装 (実装可能) | 0 |
 | 未実装 (XPC 制約) | 4 |
-| なし | 64 |
+| なし | 65 |
 | shiguredo 拡張 (本家に無い追加 API) | 28 |
 | 内部型/内部関数 (対象外) | 5 |
 
-内訳合計: 399 API 程度 (判定対象。対象外 5 は含まない。feature ゲート表の「備考」列も集計外)。件数は参考値で、対応表の行数を機械集計したもの。API の追加・削除で随時変わる。
+内訳合計: 445 API 程度 (判定対象。対象外 5 は含まない。feature ゲート表の「備考」列も集計外)。件数は参考値で、対応表の行数を機械集計したもの。API の追加・削除で随時変わる。
 
 判定内訳の傾向 (Apple Container):
 
-- **対応** (284): 基本的な `Image` / `ImageExt` / `AsyncRunner` / `SyncRunner` / `ContainerRequest` / `WaitFor` / `LogConsumer` / `Mount` / `ContainerPort` / `Error` / `GenericImage` / `Healthcheck` 型はほぼ揃っている
-- **部分対応** (19): シグネチャあり + 動作するが XPC の情報不足 / 型不一致 / 挙動制約付き (例: `get_host` = `localhost` 固定 など)。うち 4 行は「部分対応 (意図的)」で、API 設計上の置き換えによる差分 (10.3 参照)
+- **対応** (330): 基本的な `Image` / `ImageExt` / `AsyncRunner` / `SyncRunner` / `ContainerRequest` / `WaitFor` / `LogConsumer` / `Mount` / `ContainerPort` / `Error` / `GenericImage` / `Healthcheck` 型はほぼ揃っている
+- **部分対応** (18): シグネチャあり + 動作するが XPC の情報不足 / 型不一致 / 挙動制約付き (例: `get_host` の自動解決を行わない など)。うち 4 行は「部分対応 (意図的)」で、API 設計上の置き換えによる差分 (10.3 参照)
 - **未実装 (実装可能)** (0): 現状、判定「未実装 (実装可能)」の行は無い
 - **未実装 (XPC 制約)** (4): `WaitFor::Healthcheck` / `healthcheck()` (ヘルス待機)・`with_health_check` (start 時明示エラー)・`HealthWaitStrategy::wait_until_ready` (10.2 参照)。Apple container 側の仕様として存在しないため実装不能。`pause` / `unpause` は `ContainerAsync` が `#[cfg(target_os = "linux")]` でクローズ、sync `Container` はシグネチャ自体を削除したため「なし」に分類
-- **なし** (64): 大半は build 系、feature 系、bollard 由来の詳細エラー型など
+- **なし** (65): 大半は build 系、feature 系、bollard 由来の詳細エラー型など
 - **shiguredo 拡張** (28): `ImageExt::with_init` / `with_ssh` / `with_masked_paths` / `with_readonly_paths` / `with_kernel` (5 行)、`ImageExt::with_network_alias` / `with_network_aliases` (2 行)、`ContainerAsync::container_state` / `rm_blocking` (2 行)、`Container::container_state` / `rm_blocking` (2 行)、`ClientError::XpcConnect` / `Xpc` / `XpcTimeout` / `ImageNotFound` / `ContainerNotFound` / `ContainerPathNotFound` / `Json` / `Other` (8 行)、`ContainerRequest` の `init` / `ssh` accessor (1 行)、`ContainerRequest` の `masked_paths` / `readonly_paths` accessor (1 行)、`ContainerRequest` の `kernel` accessor (1 行)、`ContainerRequest` の `network_aliases` accessor (1 行)、`CopyTargetOptions` の `with_uid` / `with_gid` / `uid()` / `gid()` (4 行)、`HttpWaitStrategy::with_request_timeout` (1 行)
   - 件数は対応表の「shiguredo 拡張」判定の行数。`ContainerRequest` の accessor は対応表ではいずれも 1 行にまとめている
 
@@ -113,7 +135,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | API | 本家 | Apple Container | Docker Engine API | 備考 |
 |:--|:--|:--|:--|:--|
 | `name(&self) -> &str` | あり | 対応 | 対応 | Docker: トレイト定義は OS 共通 |
-| `tag(&self) -> &str` | あり | 対応 | 対応 | Docker: トレイト定義は OS 共通 |
+| `image_selection(&self) -> ImageSelection` | あり | 対応 | 対応 | 0.29 で `tag()` を置き換えた必須メソッド。`ImageSelection::Tag` / `Digest` / `TagAndDigest` を返す。`latest` の暗黙補完は無い |
 | `ready_conditions(&self) -> Vec<WaitFor>` | あり | 対応 | 対応 | Docker: トレイト定義は OS 共通 |
 | `env_vars(&self) -> impl IntoIterator<Item = (impl Into<Cow<'_, str>>, impl Into<Cow<'_, str>>)>` | あり | 対応 | 対応 | Docker: トレイト定義は OS 共通 |
 | `mounts(&self) -> impl IntoIterator<Item = &Mount>` | あり | 対応 | 対応 | Docker: トレイト定義は OS 共通 |
@@ -122,20 +144,46 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `cmd(&self) -> impl IntoIterator<Item = impl Into<Cow<'_, str>>>` | あり | 対応 | 対応 | Docker: トレイト定義は OS 共通 |
 | `expose_ports(&self) -> &[ContainerPort]` | あり | 対応 | 対応 | Docker: トレイト定義は OS 共通。未マッピングの expose は create 時に `HostPort=0` の `PortBindings` に載せる。macOS: 事前に空きホストポートを割当 |
 | `exec_after_start(&self, cs: ContainerState) -> Result<Vec<ExecCommand>>` | あり | 対応 | 対応 | Docker: トレイト定義は OS 共通 |
+| `exec_after_start_async(&self, cs: ContainerState) -> impl Future<Output = Result<Vec<ExecCommand>>> + Send` | あり | 対応 | 対応 | ランナーはこちらを呼ぶ。既定では同期の `exec_after_start` に委譲する |
 | `exec_before_ready(&self, cs: ContainerState) -> Result<Vec<ExecCommand>>` | あり | 対応 | 対応 | Docker: トレイト定義は OS 共通 |
+
+### 1.1 `ImageSelection` (`core::ImageSelection`)
+
+| API | 本家 | Apple Container | Docker Engine API | 備考 |
+|:--|:--|:--|:--|:--|
+| `pub enum ImageSelection { Tag(String), Digest(String), TagAndDigest { tag: String, digest: String } }` | あり | 対応 | 対応 |  |
+| `pub fn from_tag(tag: impl Into<String>) -> Self` | あり | 対応 | 対応 | `tag@digest` の形は `TagAndDigest` として解釈する |
+| `Clone, Debug, PartialEq, Eq` | あり | 対応 | 対応 |  |
+
+### 1.2 `ImageReference` / `ParseImageReferenceError` (`core::ImageReference`, `core::ParseImageReferenceError`)
+
+| API | 本家 | Apple Container | Docker Engine API | 備考 |
+|:--|:--|:--|:--|:--|
+| `pub struct ImageReference` | あり | 対応 | 対応 | 名前と内容選択を保持する |
+| `pub fn new(name, selection) -> Self` | あり | 対応 | 対応 |  |
+| `pub fn name(&self) -> &str` | あり | 対応 | 対応 |  |
+| `pub fn selection(&self) -> &ImageSelection` | あり | 対応 | 対応 |  |
+| `impl Display for ImageReference` | あり | 対応 | 対応 | `name:tag` / `name@digest` / `name:tag@digest` |
+| `impl FromStr for ImageReference` | あり | 対応 | 対応 | `container_image_dist_ref` で Docker 参照の構文とダイジェストを検証する。タグ無しの名前は `latest` にする |
+| `pub enum ParseImageReferenceError { Syntax { position, detail }, Digest { detail } }` | あり | 対応 | 対応 |  |
+| `impl From<ImageReference> for GenericImage` | あり | 対応 | 対応 | 19 章参照 |
 
 ## 2. `ImageExt` トレイト (`core::image::image_ext::ImageExt`)
 
 | API | 本家 | Apple Container | Docker Engine API | 備考 |
 |:--|:--|:--|:--|:--|
 | `with_cmd(self, cmd)` | あり | 対応 | 対応 |  |
-| `with_name(self, name)` | あり | 対応 | 対応 |  |
-| `with_tag(self, tag)` | あり | 対応 | 対応 |  |
+| `with_name(self, name)` | あり | 対応 | 対応 | 内容選択 (タグ・ダイジェスト) は変えず、リクエストの上書きを維持する |
+| `with_tag(self, tag)` | あり | 対応 | 対応 | 内容選択をタグで置き換える。`tag@digest` はタグとダイジェストの組として解釈し、`with_tag` / `with_digest` / `with_tag_and_digest` は最後の呼び出しが勝つ |
+| `with_digest(self, digest)` | あり | 対応 | 対応 | 内容選択をダイジェストで置き換える。以前のタグは消える |
+| `with_tag_and_digest(self, tag, digest)` | あり | 対応 | 対応 | 内容選択をタグとダイジェストの組で置き換える。作成時は内容を選ぶ `name@digest` の参照を使う (Apple container は `name:tag@digest` の参照を見つけられないため) |
 | `with_container_name(self, name)` | あり | 対応 | 対応 | 設定値がコンテナ ID になる。macOS は Apple container 1.2.0 の `nameValid` 相当の制約で検証し、違反は start 時に明示エラー (制約の詳細は上記「Apple container 1.2.0 前提とコンテナ ID の制約」参照) |
 | `with_platform(self, platform)` | あり | 対応 | 対応 | macOS: XPC `rosetta`・`ociPlatform`・`platform.architecture` に反映 / Docker: pull / create の `platform` クエリパラメータに反映 |
-| `with_network(self, network)` | あり | 部分対応 | 対応 | XPC `containerCreate` の `networks[0].network` に反映 / Docker: NetworkingConfig.EndpointsConfig に反映。ネットワークの自動作成は行わない |
-| `with_network_alias(self, alias)` | なし | shiguredo 拡張 | 対応 | macOS: XPC `containerCreate` の `networks[0].options.aliases` に反映 (Apple container 1.6.0 以上。完全修飾名または先頭 `.` のサブツリー名のみ、最大 32 個。サブツリー名の base は hostname か完全修飾エイリアスが所有すること)。1.2.0〜1.5.0 では未知キーとして無視される / Docker: `NetworkingConfig.EndpointsConfig.<network>.Aliases` に反映。user-defined network のみ有効で、未指定・`bridge` / `host` / `none` は start 時に明示エラー |
-| `with_network_aliases(self, aliases)` | なし | shiguredo 拡張 | 対応 | 同上。複数件をまとめて追加する |
+| `with_network(self, network)` | あり | 対応 | 対応 | `impl Into<NetworkAttachment>` を受け取り、添付を 1 つに置き換える (名前・`(名前, エイリアス一覧)` のタプル・`NetworkAttachment`)。macOS は XPC `networks[0]` に反映 / Docker: 先頭は `NetworkMode` + `NetworkingConfig.EndpointsConfig` に反映。ネットワークの自動作成は行わない (利用者が事前に作成する) |
+| `with_networks(self, networks)` | あり | 対応 | 対応 | 添付一覧を置き換える。同名はエイリアスをマージする。macOS は XPC `networks` 配列 / Docker: 1 つ目を create 時に指定し、2 つ目以降を `POST /networks/{id}/connect` で接続する |
+| `add_network(self, network)` | あり | 対応 | 対応 | 添付を 1 つ追加する。同名の添付があればエイリアスをマージする |
+| `with_network_alias(self, alias)` | なし | shiguredo 拡張 | 対応 | 最初のネットワーク添付にエイリアスを追加する (未指定時は `default` の添付を作る)。macOS: XPC `containerCreate` の `networks[*].options.aliases` に反映 (Apple container 1.6.0 以上。完全修飾名または先頭 `.` のサブツリー名のみ、1 アタッチメントあたり最大 32 個。サブツリー名の base は hostname か完全修飾エイリアスが所有すること)。1.2.0〜1.5.0 では未知キーとして無視される / Docker: `NetworkingConfig.EndpointsConfig.<network>.Aliases` に反映。user-defined network のみ有効で、`default` / `bridge` / `host` / `none` に付けると start 時に明示エラー。ネットワークごとの指定は `with_network((name, aliases))` か `NetworkAttachment` を使う |
+| `with_network_aliases(self, aliases)` | なし | shiguredo 拡張 | 対応 | 同上。複数件をまとめて追加する。重複は無視する |
 | `with_label(self, k, v)` | あり | 対応 | 対応 |  |
 | `with_labels(self, labels)` | あり | 対応 | 対応 |  |
 | `with_env_var(self, k, v)` | あり | 対応 | 対応 |  |
@@ -171,6 +219,21 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `with_readonly_paths(self, paths)` | なし | shiguredo 拡張 | 未実装 | macOS: XPC `ContainerCfg.readonlyPaths` に反映 (Apple container 1.2.0 以上)。個別パスの読み取り専用化であり `with_readonly_rootfs` とは別物 / Docker: start 時に明示エラー (設定構築に未配線) |
 | `with_kernel(self, kernel_path)` | なし | shiguredo 拡張 | 未実装 | macOS: `containerCreate` の `kernel` (containerization の `Kernel` JSON) の `path` に file URL として反映。`with_kernel` 未指定時だけ `getDefaultKernel` を呼ぶ。パスは絶対パスかつ UTF-8 の実ファイル必須 (違反時は pull 前に `ClientError::Configuration`) / Docker: start 時に明示エラー (ホストとカーネルを共有するためコンテナ単位で指定できない) |
 
+### 2.1 `NetworkAttachment` (`core::NetworkAttachment` / crate root `NetworkAttachment`)
+
+| API | 本家 | Apple Container | Docker Engine API | 備考 |
+|:--|:--|:--|:--|:--|
+| `pub struct NetworkAttachment` | あり | 対応 | 対応 | ネットワーク名とエイリアスを保持する |
+| `pub fn new(name)` | あり | 対応 | 対応 |  |
+| `pub fn name(&self) -> &str` | あり | 対応 | 対応 |  |
+| `pub fn aliases(&self) -> &[String]` | あり | 対応 | 対応 |  |
+| `pub fn with_alias(self, alias)` | あり | 対応 | 対応 | 重複は無視する |
+| `pub fn with_aliases(self, aliases)` | あり | 対応 | 対応 |  |
+| `impl From<String> / From<&str> / From<&String> / From<&NetworkAttachment> for NetworkAttachment` | あり | 対応 | 対応 |  |
+| `impl From<(N, A)> for NetworkAttachment` | あり | 対応 | 対応 | `(ネットワーク名, エイリアス一覧)` |
+| `pub enum NetworkConfigurationError { EmptyName, MixedMode(String), UnsupportedAliases(String), MissingContainer }` | あり | 対応 | 対応 | Docker はモード (`default` / `bridge` / `host` / `none` / `container:<id>`) の併用とモードへのエイリアスを拒否する。macOS は空の名前・エイリアスと `container:` を拒否する |
+| `pub enum NetworkReuseError` | あり | なし | なし | reuse 機能を持たないため |
+
 ## 3. `AsyncRunner` トレイト (`runners::AsyncRunner`)
 
 | API | 本家 | Apple Container | Docker Engine API | 備考 |
@@ -203,7 +266,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `async fn pause(&self) -> Result<()>` | あり | なし | 対応 | `ContainerAsync` のみ。sync `Container` には無い (7 章参照)。macOS は `#[cfg(target_os = "linux")]` でクローズ / Docker: `POST /containers/{id}/pause` |
 | `async fn unpause(&self) -> Result<()>` | あり | なし | 対応 | 同上 / Docker: `POST /containers/{id}/unpause` (304 冪等) |
 | `async fn is_running(&self) -> Result<bool>` | あり | 対応 | 対応 | `XpcClient::container_state` の `running` を返す / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
-| `async fn container_state(&self) -> Result<ContainerState>` | なし | shiguredo 拡張 | 対応 | XPC `containerState`。本家 0.28 に無し。`ContainerState::from_container` は本メソッドへ委譲 / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
+| `async fn container_state(&self) -> Result<ContainerState>` | なし | shiguredo 拡張 | 対応 | XPC `containerState`。本家 0.29 に無し。`ContainerState::from_container` は本メソッドへ委譲 / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
 | `async fn exit_code(&self) -> Result<Option<i64>>` | あり | 対応 | 部分対応 | macOS: バックグラウンド wait のキャッシュ優先、停止済みかつ未観測なら 5 秒タイムアウトで都度 `containerWait` を呼び取得を試みる (取得失敗時は `Ok(None)`) / Docker: バックグラウンド wait スレッド (`POST /containers/{id}/wait?condition=not-running`) の観測済みキャッシュのみ。未観測のときは停止後も `None` |
 | `async fn copy_file_from<T>(&self, path, target: T) -> Result<T::Output>` | あり | 対応 | 対応 | XPC `containerCopyOut` でホスト上の一時ファイルに書き出し、`CopyFileFromContainer` に流し込む / Docker: `GET /containers/{id}/archive` の tar を自前 ustar パーサで展開し先頭 regular file を渡す。ディレクトリは `IsDirectory`、source は絶対パス必須。tar 全体は 64 MiB 上限・超過時エラー (macOS 側にこの上限は無い)。404 はコンテナ内パス不存在 `ContainerPathNotFound` / コンテナ不存在 `ContainerNotFound` をボディの daemon メッセージで区別 |
 | `async fn rm(mut self) -> Result<()>` | あり | 対応 | 対応 | XPC `containerDelete` / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
@@ -217,8 +280,9 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `async fn ports(&self) -> Result<Ports>` | あり | 対応 | 対応 | `XpcClient::container_state` が `containerList` の `configuration.publishedPorts` をパースして返す / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
 | `async fn get_host_port_ipv4(&self, port) -> Result<u16>` | あり | 対応 | 対応 | `self.ports()` から `map_to_host_port_ipv4` で解決 / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
 | `async fn get_host_port_ipv6(&self, port) -> Result<u16>` | あり | 対応 | 対応 | 同上（IPv6 マッピング側） / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
+| `async fn get_endpoint(&self, port) -> Result<SocketAddr, EndpointError>` | あり | 対応 | 対応 | ホストを名前解決し、address family が一致する公開バインディングを選ぶ (IPv4 優先、疎通確認なし) / Apple: `containerList` の `publishedPorts` の HostAddress/HostPort から作ったバインディング / Docker: inspect の `NetworkSettings.Ports` の HostIp/HostPort から作ったバインディング |
 | `async fn get_bridge_ip_address(&self) -> Result<IpAddr>` | あり | 対応 | 対応 | `containerList` の `networks[0].ipv4Address` (CIDRv4) から抽出 / Docker: inspect の `NetworkSettings.Networks` 先頭エントリの `IPAddress` から取得 |
-| `async fn get_host(&self) -> Result<Host>` | あり | 部分対応 | 部分対応 | macOS の Apple container は基本的にホスト側からの接続で `127.0.0.1` (`localhost`) が正しい。`Host` は `shiguredo_container::core::host::Host` / Docker: localhost 固定 |
+| `async fn get_host(&self) -> Result<Host>` | あり | 部分対応 | 部分対応 | `TESTCONTAINERS_HOST_OVERRIDE` があればそれを返し、無ければ `localhost`。`Host` は `shiguredo_container::core::host::Host` / Docker: 同上 (bollard の Docker host 解決は行わない) |
 | `async fn exec(&self, cmd: ExecCommand) -> Result<ExecResult>` | あり | 部分対応 | 対応 | XPC は stdout/stderr/Env 付き。Docker は stdout/stderr/Env 付き (AttachStdout/AttachStderr + multiplexed stream demux。Env はコンテナ env を inspect で取得し exec 分で上書きマージ) |
 | `async fn start(&self) -> Result<()>` | あり | 対応 | 対応 | 停止済みなら Docker `start`。macOS は bootstrap + start_process。ログ再取得 (`refresh_log_streams`) 失敗時は `stop_with_timeout(Some(0))` (SIGKILL) でコンテナを巻き戻してから元のエラーを返す (巻き戻し失敗時は `warn` 記録のみ。次回 start が回復しないため先に `stop()` が必要) / Docker: start_container 配線済み |
 | `async fn stop(&self) -> Result<()>` | あり | 対応 | 対応 | `stop_with_timeout(None)` のエイリアス。timeout 30 秒固定 / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
@@ -238,6 +302,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `ports(&self) -> Result<Ports>` | あり | 対応 | 対応 | `ContainerAsync::ports` に委譲 (6.2 参照) / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
 | `get_host_port_ipv4(&self, port) -> Result<u16>` | あり | 対応 | 対応 | 同上 / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
 | `get_host_port_ipv6(&self, port) -> Result<u16>` | あり | 対応 | 対応 | 同上 / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
+| `get_endpoint(&self, port) -> Result<SocketAddr, EndpointError>` | あり | 対応 | 対応 | `ContainerAsync::get_endpoint` に委譲 |
 | `get_bridge_ip_address(&self) -> Result<IpAddr>` | あり | 対応 | 対応 | `ContainerAsync::get_bridge_ip_address` に委譲 / Docker: inspect の `NetworkSettings.Networks` 先頭エントリの `IPAddress` から取得 |
 | `get_host(&self) -> Result<Host>` | あり | 部分対応 | 部分対応 | `ContainerAsync::get_host` に委譲 (macOS では `localhost` 固定) / Docker: localhost 固定 |
 | `exec(&self, cmd: ExecCommand) -> Result<SyncExecResult>` | あり | 部分対応 | 対応 | `ContainerAsync::exec` に委譲。XPC は stdout/stderr/Env 付き。Docker は stdout/stderr/Env 付き |
@@ -252,7 +317,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `stdout_to_vec(&self) -> Result<Vec<u8>>` | あり | 対応 | 対応 | `ContainerAsync::stdout_to_vec` に委譲 / Docker: 1-shot 取得 |
 | `stderr_to_vec(&self) -> Result<Vec<u8>>` | あり | 対応 | 対応 | `ContainerAsync::stderr_to_vec` に委譲 / Docker: 1-shot 取得 |
 | `is_running(&self) -> Result<bool>` | あり | 対応 | 対応 | `ContainerAsync::is_running` に委譲 / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
-| `container_state(&self) -> Result<ContainerState>` | なし | shiguredo 拡張 | 対応 | `ContainerAsync::container_state` に委譲。本家 0.28 に無し / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
+| `container_state(&self) -> Result<ContainerState>` | なし | shiguredo 拡張 | 対応 | `ContainerAsync::container_state` に委譲。本家 0.29 に無し / Docker: ContainerAsync の Linux 分岐から DockerClient を呼び出し |
 | `exit_code(&self) -> Result<Option<i64>>` | あり | 対応 | 部分対応 | `ContainerAsync::exit_code` に委譲。6.1 委譲・制約同じ (macOS は停止後都度取得、Docker は観測済みキャッシュのみ) / Docker: バックグラウンド wait スレッドの観測済みキャッシュのみ |
 
 ## 8. `ContainerRequest<I>` のメソッド (`core::containers::request`)
@@ -260,8 +325,9 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | API | 本家 | Apple Container | Docker Engine API | 備考 |
 |:--|:--|:--|:--|:--|
 | `image(&self) -> &I` | あり | 対応 | 対応 |  |
-| `network(&self) -> &Option<String>` | あり | 対応 | 対応 |  |
-| `labels(&self) -> &BTreeMap<String, String>` | あり | 対応 | 対応 |  |
+| `network(&self) -> Option<&str>` | あり | 対応 | 対応 | 最初のネットワーク添付の名前またはモード |
+| `networks(&self) -> &[NetworkAttachment]` | あり | 対応 | 対応 | 設定順の添付一覧 |
+| `labels(&self) -> &BTreeMap<String, String>` | あり | 対応 | 対応 | 既定で `org.testcontainers=true` と `org.testcontainers.managed-by=testcontainers` を含む |
 | `container_name(&self) -> &Option<String>` | あり | 対応 | 対応 |  |
 | `platform(&self) -> &Option<String>` | あり | 対応 | 対応 | ImageExt::with_platform とセット |
 | `env_vars(&self) -> impl Iterator<...>` | あり | 対応 | 対応 | Image 側と ContainerRequest 側の chain |
@@ -278,7 +344,9 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `shm_size(&self) -> Option<u64>` | あり | 対応 | 対応 | XPC `ContainerCfg.shmSize` に反映 (2 章参照) |
 | `entrypoint(&self) -> Option<&str>` | あり | 対応 | 対応 | Image に委譲 |
 | `cmd(&self) -> impl Iterator<...>` | あり | 対応 | 対応 |  |
-| `descriptor(&self) -> String` | あり | 対応 | 対応 | `name:tag` |
+| `image_reference(&self) -> ImageReference` | あり | 対応 | 対応 | モジュールの既定値とリクエストの上書きを解決した名前と内容選択 |
+| `descriptor(&self) -> String` | あり | 対応 | 対応 | `ImageReference` を文字列化する (`name:tag` / `name@digest` / `name:tag@digest`) |
+| `configure_image(self, configure) -> Self` | あり | 対応 | 対応 | リクエストの上書きを保持したままイメージ固有の設定を変更する |
 | `ready_conditions(&self) -> Vec<WaitFor>` | あり | 対応 | 対応 | `ContainerRequest::ready_conditions` オーバーライドが有効 (2 章参照) |
 | `expose_ports(&self) -> &[ContainerPort]` | あり | 対応 | 対応 | Docker: トレイト定義は OS 共通。未マッピングの expose は create 時に `HostPort=0` の `PortBindings` に載せる。macOS: 事前に空きホストポートを割当 |
 | `exec_after_start(&self, cs) -> Result<Vec<ExecCommand>>` | あり | 対応 | 対応 |  |
@@ -297,7 +365,7 @@ Linux 列の残ギャップは、本表で本家 / Apple / 自前 Docker の差�
 | `init/ssh` accessor | なし | shiguredo 拡張 | 部分対応 | `init()` は Docker HostConfig.Init に配線済み。`ssh()` は Linux の Docker 設定構築で未反映 |
 | `masked_paths/readonly_paths` accessor | なし | shiguredo 拡張 | 部分対応 | macOS で `ContainerCfg` に反映。Linux では `Some` を返すと start 時に明示エラー |
 | `kernel` accessor | なし | shiguredo 拡張 | 部分対応 | macOS で `containerCreate` の `Kernel` JSON に反映。Linux では `Some` を返すと start 時に明示エラー |
-| `network_aliases` accessor | なし | shiguredo 拡張 | 対応 | `with_network_alias` / `with_network_aliases` で追加した値を返す。macOS / Linux とも対応 |
+| `network_aliases` accessor | なし | shiguredo 拡張 | 対応 | 最初のネットワーク添付のエイリアスを返す。ネットワークごとの値は `networks()` の `NetworkAttachment::aliases` で取得する |
 | `PortMapping::new (crate内)` | あり | 対応 | 対応 |  |
 | `PortMapping::host_port` | あり | 対応 | 対応 |  |
 | `PortMapping::container_port` | あり | 対応 | 対応 |  |
@@ -369,7 +437,7 @@ shiguredo は reqwest ではなく `shiguredo_http11` + `tokio::net::TcpStream` 
 | `pub fn with_bearer_auth(mut, t)` | あり | 対応 | 対応 |  |
 | `pub fn with_tls(mut)` | あり | なし | なし | TLS 非対応 (方針) |
 | `pub fn with_poll_interval(mut, d)` | あり | 対応 | 対応 |  |
-| `pub fn with_request_timeout(mut, d)` | なし | shiguredo 拡張 | shiguredo 拡張 | HTTP リクエスト 1 回のタイムアウトを設定する (既定 10 秒)。本家 0.28.0 に無い shiguredo 拡張 |
+| `pub fn with_request_timeout(mut, d)` | なし | shiguredo 拡張 | shiguredo 拡張 | HTTP リクエスト 1 回のタイムアウトを設定する (既定 10 秒)。本家 0.29.2 に無い shiguredo 拡張 |
 | `pub fn with_expected_status_code(mut, s)` | あり | 対応 | 対応 |  |
 | `pub fn with_response_matcher(mut, f)` | あり | 部分対応 (意図的) | 部分対応 (意図的) | 受信済みレスポンスの独自型を渡す |
 | `pub fn with_response_matcher_async(mut, f)` | あり | なし | なし | body 受信済みのため同期 matcher で足りる (方針) |
@@ -389,7 +457,7 @@ shiguredo は reqwest ではなく `shiguredo_http11` + `tokio::net::TcpStream` 
 
 ### 10.5 `WaitStrategy` (`pub(crate)` trait) — 廃止済み
 
-本家 0.28 には `pub(crate) trait WaitStrategy` があるが、shiguredo では廃止済み。各戦略型 (`LogWaitStrategy` / `HealthWaitStrategy` / `HttpWaitStrategy` / `ExitWaitStrategy`) が直接 `pub(crate) async fn wait_until_ready` を持つインherent メソッド方式に変更済み。`WaitFor::wait_until_ready` が各戦略のメソッドを直接呼び出す。
+本家 0.29 には `pub(crate) trait WaitStrategy` があるが、shiguredo では廃止済み。各戦略型 (`LogWaitStrategy` / `HealthWaitStrategy` / `HttpWaitStrategy` / `ExitWaitStrategy`) が直接 `pub(crate) async fn wait_until_ready` を持つインherent メソッド方式に変更済み。`WaitFor::wait_until_ready` が各戦略のメソッドを直接呼び出す。
 
 ## 11. `LogConsumer` / `LoggingConsumer` / `LogFrame` / `LogSource`
 
@@ -482,10 +550,14 @@ shiguredo は reqwest ではなく `shiguredo_http11` + `tokio::net::TcpStream` 
 | API | 本家 | Apple Container | Docker Engine API | 備考 |
 |:--|:--|:--|:--|:--|
 | `CopyDataSource::File(PathBuf)` | あり | 対応 | 対応 |  |
-| `CopyDataSource::Data(Vec<u8>)` | あり | 対応 | 対応 |  |
-| `impl From<&Path> for CopyDataSource` | あり | なし | なし |  |
+| `CopyDataSource::Data(Cow<'static, [u8]>)` | あり | 対応 | 対応 | 0.29 で `Vec<u8>` から `Cow<'static, [u8]>` に変わった |
+| `impl From<&Path> for CopyDataSource` | あり | 対応 | 対応 |  |
 | `impl From<PathBuf> for CopyDataSource` | あり | 対応 | 対応 |  |
 | `impl From<Vec<u8>> for CopyDataSource` | あり | 対応 | 対応 |  |
+| `impl From<String> for CopyDataSource` | あり | 対応 | 対応 | 内容として扱う (パスではない) |
+| `impl From<&'static str> for CopyDataSource` | あり | 対応 | 対応 | 同上 |
+| `impl From<&'static [u8]> for CopyDataSource` | あり | 対応 | 対応 |  |
+| `impl From<&'static [u8; N]> for CopyDataSource` | あり | 対応 | 対応 | バイト列リテラルをそのまま渡せる |
 | `pub(crate) async fn append_tar(...)` | あり | なし | なし | コピーは `AsyncRunner::start` の `containerCopyIn` で実装済み。tar 経路のみ未実装 |
 
 ### 13.2 `CopyToContainer`
@@ -594,7 +666,8 @@ shiguredo は reqwest ではなく `shiguredo_http11` + `tokio::net::TcpStream` 
 
 | API | 本家 | Apple Container | Docker Engine API | 備考 |
 |:--|:--|:--|:--|:--|
-| `pub struct Ports { ipv4_mapping, ipv6_mapping }` | あり | 対応 | 対応 |  |
+| `pub struct Ports { bindings, ipv4_mapping, ipv6_mapping }` | あり | 対応 | 対応 | 0.29 で全バインディングを保持する `bindings` が加わった |
+| `pub fn bindings(&self, port) -> &[SocketAddr]` | あり | 対応 | 対応 | 公開アドレスを取得時の順序で返す。`0.0.0.0` / `::` を含み得る |
 | `pub fn new(ports: HashMap<String, Option<Vec<HashMap<String, String>>>>)` | あり | なし | なし | Docker Engine API の内部表現に依存する互換 API |
 | `pub fn map_to_host_port_ipv4(&self, port) -> Option<u16>` | あり | 対応 | 対応 |  |
 | `pub fn map_to_host_port_ipv6(&self, port) -> Option<u16>` | あり | 対応 | 対応 |  |
@@ -631,6 +704,8 @@ shiguredo は reqwest ではなく `shiguredo_http11` + `tokio::net::TcpStream` 
 | `pub struct ContainerState { id, host, ports }` | あり | 対応 | 対応 | フィールドは private |
 | `pub async fn from_container<I: Image>(&ContainerAsync<I>) -> Result<Self>` | あり | 対応 | 対応 | `ContainerAsync::container_state()` へ委譲。`new` は `pub(crate)` のまま (ユーザーコードから直接生成しない) |
 | `pub fn host(&self) -> &Host` | あり | 対応 | 対応 |  |
+| `pub fn ports(&self) -> &Ports` | あり | 対応 | 対応 | 起動時のスナップショットのポート情報 |
+| `pub async fn endpoint(&self, port) -> Result<SocketAddr, EndpointError>` | あり | 対応 | 対応 | スナップショットのホストとポートから接続先を解決する |
 | `pub fn host_port_ipv4(&self, port) -> Result<u16>` | あり | 対応 | 対応 |  |
 | `pub fn host_port_ipv6(&self, port) -> Result<u16>` | あり | 対応 | 対応 |  |
 
@@ -693,10 +768,12 @@ shiguredo は reqwest ではなく `shiguredo_http11` + `tokio::net::TcpStream` 
 | `ContainerPathNotFound(String)` | なし | shiguredo 拡張 | 対応 | Docker: Linux の DockerClient (archive 404) で使用。コンテナ内パス不存在 (コンテナ自体は存在) |
 | `Json(String)` | なし | shiguredo 拡張 | 対応 | Docker: Linux の DockerClient でも使用 |
 | `Other(String)` | なし | shiguredo 拡張 | 対応 | Docker: Linux の DockerClient でも使用 |
+| `NetworkConfiguration(NetworkConfigurationError)` | あり | 対応 | 対応 | 0.29 で追加。ネットワーク添付の検証エラー |
+| `ConnectNetwork(String)` | あり | なし | 対応 | 0.29 で追加。追加ネットワークへの接続失敗。本家は bollard のエラー型、shiguredo は文字列 |
 
 ### 17.4 `ConfigurationError`
 
-本家の `ConfigurationError` 型 (バリアント: `InvalidDockerHost` / `UnknownCommand` / `WrongPropertiesFormat` (feature = `properties-config`) / `MissingContainerNameAndLabels` (feature = `reusable-containers`)) は存在しない。shiguredo の設定エラーは `ClientError::Configuration(String)` で表す。
+本家の `ConfigurationError` 型 (バリアント: `InvalidDockerHost` / `UnknownCommand` / `WrongPropertiesFormat` (feature = `properties-config`) / `MissingContainerNameAndLabels` (feature = `reusable-containers`) / `InvalidHostOverride` (0.29 で追加)) は存在しない。shiguredo の設定エラーは `ClientError::Configuration(String)` で表す (`TESTCONTAINERS_HOST_OVERRIDE` の不正値もここになる)。
 
 ### 17.5 `WaitContainerError`
 
@@ -716,15 +793,26 @@ shiguredo は reqwest ではなく `shiguredo_http11` + `tokio::net::TcpStream` 
 | `EndOfStream(Vec<Bytes>)` | あり | 部分対応 | 部分対応 | 11 章と同一。payload は上限 (1 MiB) 内の直近ログ (空の可能性あり)。要素型は本家 `Bytes` / shiguredo `Vec<u8>` (意図的差分) |
 | `Io(#[from] std::io::Error)` | あり | 対応 | 対応 |  |
 
+### 17.7 `EndpointError`
+
+| API | 本家 | Apple Container | Docker Engine API | 備考 |
+|:--|:--|:--|:--|:--|
+| `Inspect(Error)` | あり | 対応 | 対応 | 本家は `TestcontainersError`、shiguredo は `Error` を保持する |
+| `PortNotPublished { port }` | あり | 対応 | 対応 | 公開 IP バインディングが無い |
+| `ResolveHost { host, source }` | あり | 対応 | 対応 | ホストの名前解決に失敗した |
+| `NoMatchingBinding { host, port }` | あり | 対応 | 対応 | 解決したアドレスに address family の合うバインディングが無い |
+
 ## 18. `Network` (内部型)
 
-本家では `Network` は `pub(crate)` の内部型で、`with_network(name)` で内部的に作られる (ユーザーに公開されていない)。shiguredo は独立の `Network` 型を持たず、`with_network(name)` で指定された名前を XPC 側の `networks[0].network` に渡す (未指定時は `"default"`)。本家と違いネットワークの自動作成・自動削除は行わない (XPC `networkDelete` は存在するが、ネットワークライフサイクル管理は shiguredo にない)。
+本家では `Network` は `pub(crate)` の内部型で、`with_network` / `with_networks` の名前付きネットワークを内部的に作成・削除する。shiguredo は独立の `Network` 型を持たず、`NetworkAttachment` の一覧を XPC 側の `networks` 配列 (未指定時は `"default"` の 1 件) や Docker の `NetworkMode` + `NetworkingConfig` + `POST /networks/{id}/connect` に渡す。本家と違いネットワークの自動作成・自動削除は行わない (XPC `networkCreate` / `networkDelete` は存在するが、ネットワークライフサイクル管理は shiguredo にない)。
 
 ## 19. `GenericImage` (`images::generic::GenericImage`)
 
 | API | 本家 | Apple Container | Docker Engine API | 備考 |
 |:--|:--|:--|:--|:--|
-| `pub fn new<S: Into<String>>(name, tag)` | あり | 対応 | 対応 |  |
+| `pub fn new<S: Into<String>>(name, tag)` | あり | 対応 | 対応 | `tag@digest` はタグとダイジェストの組として解釈する |
+| `pub fn new_with_selection(name, selection)` | あり | 対応 | 対応 | `ImageSelection` で内容を選ぶ |
+| `impl From<ImageReference> for GenericImage` | あり | 対応 | 対応 |  |
 | `pub fn with_wait_for(mut, WaitFor)` | あり | 対応 | 対応 |  |
 | `pub fn with_entrypoint(mut, &str)` | あり | 対応 | 対応 | 空文字列 (`""`) は entrypoint クリアとして扱う。macOS はイメージ config の `Entrypoint: [""]` も同じ扱いにし、クリア後はユーザー cmd、無ければイメージ cmd の先頭が executable になる。Linux は `Entrypoint: [""]` を Docker Engine へ送り Engine が解決する |
 | `pub fn with_exposed_port(mut, ContainerPort)` | あり | 対応 | 対応 | Docker: 未マッピングなら `HostPort=0` の `PortBindings` に載せる。macOS: 事前に空きホストポートを割当 |
@@ -787,7 +875,7 @@ shiguredo には `compose` モジュールも `bollard` の再エクスポート
 |:--|:--|:--|:--|:--|
 | `pub use crate::core::Container` (feature=blocking) | あり | 対応 | 対応 |  |
 | `pub use crate::core::ReuseDirective` (feature=reusable-containers) | あり | なし | なし | 21 章参照 |
-| `pub use crate::core::{...}` (CopyDataSource, CopyTargetOptions, CopyToContainer, CopyToContainerError, Error, BuildableImage, ContainerAsync, ContainerRequest, Healthcheck, Image, ImageExt)` | あり | 部分対応 | 部分対応 | copy 系 4 型 (`CopyDataSource` / `CopyTargetOptions` / `CopyToContainer` / `CopyToContainerError`) は `core::` 経由で再エクスポート。crate root 直下には無い。`BuildableImage` は shiguredo に無し。`Healthcheck` は 16.3 節参照 (Linux 対応、macOS は accessor 対応・`with_health_check` は明示エラー)。`ExecCommand` / `WaitFor` は shiguredo 独自に追加 (元の crate の lib.rs では pub use にない) |
+| `pub use crate::core::{...}` (CopyDataSource, CopyTargetOptions, CopyToContainer, CopyToContainerError, Error, BuildableImage, ContainerAsync, ContainerRequest, Healthcheck, Image, ImageExt, NetworkAttachment)` | あり | 部分対応 | 部分対応 | copy 系 4 型 (`CopyDataSource` / `CopyTargetOptions` / `CopyToContainer` / `CopyToContainerError`) は `core::` 経由で再エクスポート。crate root 直下には無い。`BuildableImage` は shiguredo に無し。`Healthcheck` は 16.3 節参照 (Linux 対応、macOS は accessor 対応・`with_health_check` は明示エラー)。`NetworkAttachment` は 0.29 と同じく crate root から再エクスポートする。`ExecCommand` / `WaitFor` は shiguredo 独自に追加 (元の crate の lib.rs では pub use にない) |
 | `pub use buildables::generic::GenericBuildableImage;` | あり | なし | なし | 20 章参照 |
 | `pub use images::generic::GenericImage;` | あり | 対応 | 対応 |  |
 | `pub use bollard;` | あり | なし | なし | 23 章 |
@@ -829,7 +917,7 @@ Apple container の XPC には対応 route が無いが、本家 API 互換の�
 - `ImageExt::with_masked_paths` — Apple: XPC `ContainerCfg.maskedPaths` に反映 (Apple container 1.2.0 以上)。Docker: start 時に明示エラー (設定構築に未配線)
 - `ImageExt::with_readonly_paths` — Apple: XPC `ContainerCfg.readonlyPaths` に反映 (Apple container 1.2.0 以上)。Docker: start 時に明示エラー (設定構築に未配線)
 - `ImageExt::with_kernel` — Apple: `containerCreate` の `kernel` (containerization の `Kernel` JSON) の `path` に file URL として反映。Docker: start 時に明示エラー (ホストとカーネルを共有するためコンテナ単位で指定できない)
-- `ImageExt::with_network_alias` / `with_network_aliases` — Apple: `containerCreate` の `networks[0].options.aliases` に反映 (Apple container 1.6.0 以上、完全修飾名のみ・最大 32 個)。Docker: `NetworkingConfig.EndpointsConfig.<network>.Aliases` に反映 (user-defined network のみ)
+- `ImageExt::with_network_alias` / `with_network_aliases` — 最初のネットワーク添付にエイリアスを追加する (未指定時は `default` 添付を作る)。ネットワークごとのエイリアスは 0.29 の `NetworkAttachment` で指定する。Apple: `containerCreate` の `networks[*].options.aliases` に反映 (Apple container 1.6.0 以上、完全修飾名のみ・1 アタッチメントあたり最大 32 個)。Docker: `NetworkingConfig.EndpointsConfig.<network>.Aliases` / `connect` の `EndpointConfig.Aliases` に反映 (user-defined network のみ)
 - `ContainerAsync::container_state` — Apple: XPC `containerState` を返す。Docker: 配線済み
 - `ContainerAsync::rm_blocking` — Apple: `remove_blocking` を直接呼び出し (deadlock しない)。Docker: 対応
 - `Container::container_state` — Apple: 対応 (ContainerAsync に委譲)。Docker: 配線済み
@@ -859,3 +947,6 @@ Apple container の XPC には対応 route が無いが、本家 API 互換の�
 | `LogFrame::StdOut` / `StdErr` のペイロードと `bytes()` | `Bytes` / `&Bytes` | `Vec<u8>` / `&[u8]` | 意図的な差分 (`bytes` 依存を追加しない方針) |
 | `MountType` | `PartialEq` 導出自動付与 | `PartialEq` なし | `mount.mount_type() == MountType::Bind` がコンパイル不可 |
 | `CopyFileFromContainer` | Send 境界のない生 `async fn` (`#[async_trait(?Send)]`) | `Sized + Send` + `Pin<Box<dyn Future + Send>>` を要求 | 実装差 (要検討)。非 Send な実装へ移行できない |
+| `Host` 型 | `url::Host` | `shiguredo_container::core::host::Host` (`Addr(IpAddr)` / `Domain(String)`) | 0.29 でも本家は `url::Host`。shiguredo は独自型のまま。`Host::parse` は IP アドレスでなければドメインとして扱う |
+| `EndpointError::Inspect` の保持型 | `TestcontainersError` | `Error` | エラー型の名前が違うため |
+| `Error` の型名 | `TestcontainersError` | `Error` | 本家は 0.29 でも `TestcontainersError`。shiguredo は `Error` のまま |

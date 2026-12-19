@@ -17,6 +17,7 @@ use nojson::DisplayJson;
 use crate::core::{
     client::ContainerSnapshot,
     error::{ClientError, Result},
+    image::{ImageReference, ImageSelection},
     ports::{ContainerPort, Ports},
 };
 use crate::xpc::{self, IMAGE_SERVICE, KeyValue, SERVICE_NAME, XpcConn, id_key, j, k, s};
@@ -833,10 +834,15 @@ fn match_image_descriptor(data: &[u8], image: &str) -> std::result::Result<Strin
         .to_array()
         .map_err(|e| ClientError::Json(e.to_string()))?;
 
-    let docker_ref = normalize_image_reference(image);
+    // tag@digest の指定では、Apple container の imageList が名前とダイジェストの
+    // 組ではなく name:tag と name@digest の 2 エントリを返す。ダイジェストで
+    // 選んだ内容を確実に拾うため、name@digest を先に照合する。
+    let candidates = image_lookup_candidates(image);
     for item in arr {
         let ref_str = xpc::member_opt_string(&item, "reference");
-        let matched = ref_str.as_deref() == Some(image) || ref_str.as_deref() == Some(&docker_ref);
+        let matched = ref_str
+            .as_deref()
+            .is_some_and(|reference| candidates.iter().any(|candidate| candidate == reference));
         if !matched {
             continue;
         }
@@ -851,6 +857,24 @@ fn match_image_descriptor(data: &[u8], image: &str) -> std::result::Result<Strin
     }
 
     Err(ClientError::ImageNotFound(image.to_string()))
+}
+
+/// `imageList` の `reference` と照合する候補文字列を返す。
+///
+/// 通常は渡された参照と正規化後の参照の 2 つ。tag@digest の指定では
+/// ダイジェストだけで選んだ `name@digest` を先頭に加える。
+fn image_lookup_candidates(image: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Ok(reference) = image.parse::<ImageReference>()
+        && let ImageSelection::TagAndDigest { digest, .. } = reference.selection()
+    {
+        let digest_ref = format!("{}@{}", reference.name(), digest);
+        candidates.push(normalize_image_reference(&digest_ref));
+        candidates.push(digest_ref);
+    }
+    candidates.push(image.to_string());
+    candidates.push(normalize_image_reference(image));
+    candidates
 }
 
 /// pipe(2) を作り、(読み取り端, 書き込み端) を所有権付きの `File` で返す。
@@ -1165,9 +1189,21 @@ fn parse_published_ports(item: &nojson::RawJsonValue<'_, '_>) -> Ports {
             );
             continue;
         }
+        // hostAddress を解決できない応答は採用しない (Docker の Ports 解析と同じ扱い)。
+        let Ok(host_address) = host_address.parse::<std::net::IpAddr>() else {
+            tracing::debug!(
+                "skipping published port with invalid hostAddress: host_port={host_port}, \
+                 container_port={container_port}"
+            );
+            continue;
+        };
         // hostAddress のアドレスファミリで IPv4 / IPv6 マッピングを分ける。
         // (以前は全部 IPv4 側に入り、ipv6_mapping は永遠に空だった)
-        if host_address.parse::<std::net::Ipv6Addr>().is_ok() {
+        ports.add_binding(
+            container_port,
+            std::net::SocketAddr::new(host_address, host_port),
+        );
+        if host_address.is_ipv6() {
             ports.add_ipv6_mapping(container_port, host_port);
         } else {
             ports.add_mapping(container_port, host_port);
@@ -1617,6 +1653,20 @@ mod tests {
         assert_eq!(ports.map_to_host_port_ipv6(80u16), None);
         assert_eq!(ports.map_to_host_port_ipv6(81u16), Some(18081));
         assert_eq!(ports.map_to_host_port_ipv4(81u16), None);
+        assert_eq!(
+            ports.bindings(80u16),
+            &["0.0.0.0:18080"
+                .parse::<std::net::SocketAddr>()
+                .expect("テスト用アドレスとして読めること")],
+            "IPv4 のバインディングが記録されること"
+        );
+        assert_eq!(
+            ports.bindings(81u16),
+            &["[::]:18081"
+                .parse::<std::net::SocketAddr>()
+                .expect("テスト用アドレスとして読めること")],
+            "IPv6 のバインディングが記録されること"
+        );
     }
 
     #[test]

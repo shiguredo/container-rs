@@ -1,6 +1,7 @@
-//! ポート関連の型。元の testcontainers 0.28 のサブセット（差分の正は `docs/TESTCONTAINERS.md` の該当節 15.2）。
+//! ポート関連の型。元の testcontainers 0.29 のサブセット（差分の正は `docs/TESTCONTAINERS.md` の該当節 15.2）。
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 
 /// コンテナが公開するポート。プロトコル付き。
 ///
@@ -98,11 +99,26 @@ impl ContainerPort {
 /// 実行中コンテナの公開ポート一覧。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Ports {
+    bindings: BTreeMap<ContainerPort, Vec<SocketAddr>>,
     ipv4_mapping: BTreeMap<ContainerPort, u16>,
     ipv6_mapping: BTreeMap<ContainerPort, u16>,
 }
 
 impl Ports {
+    /// コンテナポートの公開アドレスを、取得時の順序で返す。
+    ///
+    /// これは Docker ホスト (または Apple container のホスト) 側のバインディングであり、
+    /// テストプロセスから到達できるアドレスとは限らない。`0.0.0.0` や `::` のような
+    /// 未指定アドレスを含む場合は、テストプロセス側のホストで解決したアドレスへ
+    /// 読み替える必要がある。有効な IP とポートを持つバインディングが無い場合は
+    /// 空スライスを返す。
+    pub fn bindings(&self, container_port: impl Into<ContainerPort>) -> &[SocketAddr] {
+        self.bindings
+            .get(&container_port.into())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     /// IPv4 のホストポートを返す。
     pub fn map_to_host_port_ipv4(&self, container_port: impl Into<ContainerPort>) -> Option<u16> {
         self.ipv4_mapping.get(&container_port.into()).copied()
@@ -131,10 +147,16 @@ impl Ports {
     }
 
     /// IPv6 のポートマッピングを追加する。ホストアドレスが IPv6 の公開に使う。
-    // Linux では IPv6 公開の経路が無いため lib 本体からは未使用 (単体テストでは使う)
-    #[cfg_attr(all(target_os = "linux", not(test)), expect(dead_code))]
     pub(crate) fn add_ipv6_mapping(&mut self, container_port: ContainerPort, host_port: u16) {
         self.ipv6_mapping.insert(container_port, host_port);
+    }
+
+    /// 公開アドレスのバインディングを追加する。
+    pub(crate) fn add_binding(&mut self, container_port: ContainerPort, address: SocketAddr) {
+        self.bindings
+            .entry(container_port)
+            .or_default()
+            .push(address);
     }
 }
 
